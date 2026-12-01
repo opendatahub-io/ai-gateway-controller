@@ -643,7 +643,7 @@ func (r *Reconciler) ReconcileProvider(ctx context.Context, req reconcile.Reques
 		return reconcile.Result{}, err
 	}
 	if !valid {
-		return reconcile.Result{Requeue: true}, nil
+		return reconcile.Result{RequeueAfter: time.Second}, nil
 	}
 	err = r.applyProviderTransport(ctx, &provider, tenant.ID(live.aitenant.GetName()), gatewayName, gatewayNamespace)
 	if err == nil {
@@ -887,7 +887,7 @@ func (r *Reconciler) reconcileHomeModel(ctx context.Context, req reconcile.Reque
 	if valid, err := r.livePraxisBeforeWrite(ctx, req.Namespace, modelTenant); err != nil {
 		return reconcile.Result{}, err
 	} else if !valid {
-		return reconcile.Result{Requeue: true}, nil
+		return reconcile.Result{RequeueAfter: time.Second}, nil
 	}
 	home := attachmentTenant{namespace: req.Namespace, tenantID: tenant.ID(modelTenant.aitenant.GetName()),
 		gateway:               v1alpha1.NamespacedObjectReference{Name: gatewayName, Namespace: gatewayNamespace},
@@ -1090,7 +1090,7 @@ func (r *Reconciler) handleHomeRouteResolutionError(
 				return reconcile.Result{}, err
 			}
 			if !valid {
-				return reconcile.Result{Requeue: true}, nil
+				return reconcile.Result{RequeueAfter: time.Second}, nil
 			}
 			// Report the policy failure before cleanup so a cleanup error cannot
 			// leave a previously Ready model status in place.
