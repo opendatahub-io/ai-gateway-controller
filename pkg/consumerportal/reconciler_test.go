@@ -77,6 +77,8 @@ func testScheme() *runtime.Scheme {
 		{gvkReferenceGrant.Group, gvkReferenceGrant.Version, gvkReferenceGrant.Kind},
 		{gvkAuthPolicy.Group, gvkAuthPolicy.Version, gvkAuthPolicy.Kind},
 		{gvkDestinationRule.Group, gvkDestinationRule.Version, gvkDestinationRule.Kind},
+		{gvkOAuthClient.Group, gvkOAuthClient.Version, gvkOAuthClient.Kind},
+		{gvkClusterAuthentication.Group, gvkClusterAuthentication.Version, gvkClusterAuthentication.Kind},
 	} {
 		gv := tenant.AITenantGVK.GroupVersion()
 		gv.Group, gv.Version = gvk.group, gvk.version
@@ -366,6 +368,10 @@ func managedProxyDeployment() *appsv1.Deployment {
 type recorder struct {
 	mu      sync.Mutex
 	objects map[string]*unstructured.Unstructured
+	// byKey holds every applied object as Kind/namespace/name; the fake
+	// client does not persist applies to existing objects, so assertions on
+	// what a reconcile rendered read from here.
+	byKey   map[string]*unstructured.Unstructured
 	applied []string
 	gets    []string
 	deleted []string
@@ -401,6 +407,10 @@ func (r *recorder) funcs() interceptor.Funcs {
 						r.objects = map[string]*unstructured.Unstructured{}
 					}
 					r.objects[u.GetKind()] = u.DeepCopy()
+					if r.byKey == nil {
+						r.byKey = map[string]*unstructured.Unstructured{}
+					}
+					r.byKey[u.GetKind()+"/"+u.GetNamespace()+"/"+u.GetName()] = u.DeepCopy()
 				}
 				r.mu.Unlock()
 				existing, ok := obj.DeepCopyObject().(client.Object)
@@ -472,6 +482,33 @@ func newReconcilerWithEndpointSlices(
 		ManifestPath:   testManifestPath,
 		Image:          "quay.io/example/kube-auth-proxy:test",
 		ResyncInterval: 5 * time.Minute,
+	}, rec
+}
+
+// newReconcilerWithOverrides is newReconciler with interceptor functions
+// replaced (for example to fail a status patch); unset fields keep the
+// recorder's behavior.
+func newReconcilerWithOverrides(t *testing.T, override func(*interceptor.Funcs), objects ...client.Object) (*Reconciler, *recorder) {
+	t.Helper()
+	rec := &recorder{}
+	funcs := rec.funcs()
+	override(&funcs)
+	aitenantStatus := &unstructured.Unstructured{}
+	aitenantStatus.SetGroupVersionKind(tenant.AITenantGVK)
+	c := fake.NewClientBuilder().
+		WithScheme(testScheme()).
+		WithObjects(objects...).
+		WithInterceptorFuncs(funcs).
+		WithStatusSubresource(aitenantStatus).
+		Build()
+	return &Reconciler{
+		Client:                c,
+		APIReader:             c,
+		Log:                   logr.Discard(),
+		ManifestPath:          testManifestPath,
+		OpenShiftManifestPath: testOpenShiftManifestPath,
+		Image:                 "quay.io/example/kube-auth-proxy:test",
+		ResyncInterval:        5 * time.Minute,
 	}, rec
 }
 
@@ -1264,7 +1301,9 @@ func TestReconcileRemovesAuthProxyWhenNotWanted(t *testing.T) {
 		mtc      *unstructured.Unstructured
 		aitenant *unstructured.Unstructured
 	}{
-		"no OIDC issuer (OpenShift mode)": {
+		// No Authentication config in the fake cluster: no OpenShift OAuth
+		// server to fall back to.
+		"no OIDC issuer and no OpenShift OAuth": {
 			mtc:      withFinalizer(newMTC(tenant.DefaultAITenantName, testInfraNamespace)),
 			aitenant: newAITenant(aitenantOpts{}),
 		},

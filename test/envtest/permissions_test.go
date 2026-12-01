@@ -54,6 +54,37 @@ func testShippedPermissions(t *testing.T, c client.Client) {
 	assertAccess(t, c, true, authv1.ResourceAttributes{
 		Namespace: tenantNamespace, Resource: "pods/log", Verb: "get",
 	})
+	// OpenShift sign-in for the consumer portal: the controller may create
+	// OAuthClients (RBAC cannot scope create by name), but read, change and
+	// delete only the default tenant's portal client, and never list or
+	// watch OAuthClients. It only reads the cluster Authentication config.
+	const portalOAuthClient = "maas-consumer-portal-models-as-a-service"
+	assertAccess(t, c, true, authv1.ResourceAttributes{
+		Group: "oauth.openshift.io", Resource: "oauthclients", Verb: "create",
+	})
+	for _, verb := range []string{"get", "update", "patch", "delete"} {
+		assertAccess(t, c, true, authv1.ResourceAttributes{
+			Group: "oauth.openshift.io", Resource: "oauthclients", Name: portalOAuthClient, Verb: verb,
+		})
+		assertAccess(t, c, false, authv1.ResourceAttributes{
+			Group: "oauth.openshift.io", Resource: "oauthclients", Name: "openshift-console", Verb: verb,
+		})
+	}
+	for _, verb := range []string{"list", "watch", "deletecollection"} {
+		assertAccess(t, c, false, authv1.ResourceAttributes{
+			Group: "oauth.openshift.io", Resource: "oauthclients", Verb: verb,
+		})
+	}
+	for _, verb := range []string{"get", "list", "watch"} {
+		assertAccess(t, c, true, authv1.ResourceAttributes{
+			Group: "config.openshift.io", Resource: "authentications", Verb: verb,
+		})
+	}
+	for _, verb := range []string{"update", "patch", "delete", "create"} {
+		assertAccess(t, c, false, authv1.ResourceAttributes{
+			Group: "config.openshift.io", Resource: "authentications", Verb: verb,
+		})
+	}
 	// The consumer-portal reconciler patches exactly one condition type on
 	// the AITenant status subresource; every other verb on that subresource
 	// stays denied, and the main resource stays read-only.

@@ -165,3 +165,64 @@ func TestSanitizeProxyDetailKeepsRootCause(t *testing.T) {
 		t.Fatalf("not deterministic: %q vs %q", got, again)
 	}
 }
+
+// The sign-in mode suffix must not defeat the no-downgrade rule, and a mode
+// change must not carry the old mode's detail over.
+func TestUpsertProxyConditionKeepsDetailWithSignInMode(t *testing.T) {
+	detailed := withSignInMode(proxyUnavailableMessage+": [main.go:83] ERROR: Failed to initialise OAuth2 Proxy", ModeOpenShift)
+	existing := func() []any {
+		return []any{map[string]any{
+			"type": ConsumerPortalProxyReadyCondition, "status": "False", "reason": "CrashLoopBackOff",
+			"message": detailed, "observedGeneration": float64(5),
+		}}
+	}
+	assess := func(mode Mode) map[string]any {
+		return map[string]any{
+			"type": ConsumerPortalProxyReadyCondition, "status": "False", "reason": "CrashLoopBackOff",
+			"message": withSignInMode(proxyUnavailableMessage, mode), "observedGeneration": int64(5),
+		}
+	}
+
+	message := func(conditions []any) string {
+		condition, _ := conditions[0].(map[string]any)
+		text, _ := condition["message"].(string)
+		return text
+	}
+
+	next, changed := upsertProxyCondition(existing(), assess(ModeOpenShift))
+	if changed || message(next) != detailed {
+		t.Fatalf("same mode: detail was downgraded (changed=%t): %v", changed, next[0])
+	}
+
+	next, changed = upsertProxyCondition(existing(), assess(ModeOIDC))
+	if !changed || message(next) != withSignInMode(proxyUnavailableMessage, ModeOIDC) {
+		t.Fatalf("mode change must replace the old mode's message (changed=%t): %v", changed, next[0])
+	}
+}
+
+func TestSplitSignInMode(t *testing.T) {
+	for _, mode := range []Mode{ModeOIDC, ModeOpenShift, ""} {
+		base, got := splitSignInMode(withSignInMode("consumer portal auth proxy is available", mode))
+		if base != "consumer portal auth proxy is available" || got != mode {
+			t.Errorf("splitSignInMode(withSignInMode(.., %q)) = (%q, %q)", mode, base, got)
+		}
+	}
+}
+
+// A detailed message written before the mode suffix existed is OIDC: the
+// first suffixed OIDC assessment keeps its detail and adds the suffix.
+func TestUpsertProxyConditionMigratesLegacyDetail(t *testing.T) {
+	legacy := proxyUnavailableMessage + ": [main.go:83] ERROR: Failed to initialise OAuth2 Proxy"
+	existing := []any{map[string]any{
+		"type": ConsumerPortalProxyReadyCondition, "status": "False", "reason": "CrashLoopBackOff",
+		"message": legacy, "observedGeneration": float64(5),
+	}}
+	next, changed := upsertProxyCondition(existing, map[string]any{
+		"type": ConsumerPortalProxyReadyCondition, "status": "False", "reason": "CrashLoopBackOff",
+		"message": withSignInMode(proxyUnavailableMessage, ModeOIDC), "observedGeneration": int64(5),
+	})
+	condition, _ := next[0].(map[string]any)
+	if message, _ := condition["message"].(string); !changed || message != withSignInMode(legacy, ModeOIDC) {
+		t.Fatalf("legacy detail was not kept with the OIDC suffix (changed=%t): %v", changed, condition)
+	}
+}

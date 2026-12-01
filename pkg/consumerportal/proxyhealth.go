@@ -47,6 +47,13 @@ import (
 // maas-controller must not write this condition type.
 const ConsumerPortalProxyReadyCondition = "ConsumerPortalProxyReady"
 
+// ReasonRoutesNotReady is the ConsumerPortalProxyReady reason while the proxy
+// is healthy but the portal HTTPRoutes are not yet Accepted with resolved
+// references.
+const ReasonRoutesNotReady = "RoutesNotReady"
+
+const routesNotReadyMessage = "consumer portal routes are not accepted by the Gateway yet"
+
 // proxyUnavailableMessage is the detail-less failure message; a detailed one
 // is proxyUnavailableMessage + ": " + detail.
 const proxyUnavailableMessage = "consumer portal auth proxy is not available"
@@ -376,11 +383,21 @@ func detailIsClean(detail string) bool {
 
 // reconcileProxyCondition assesses the proxy and upserts the
 // ConsumerPortalProxyReady condition on the AITenant.
-func (r *Reconciler) reconcileProxyCondition(ctx context.Context, aitenant *unstructured.Unstructured, infraNamespace string) error {
+func (r *Reconciler) reconcileProxyCondition(ctx context.Context, aitenant *unstructured.Unstructured, infraNamespace string,
+	mode Mode, routesReady bool) error {
 	status, reason, message, err := r.proxyDeploymentHealth(ctx, infraNamespace)
 	if err != nil {
 		return err
 	}
+	// A healthy proxy behind routes the Gateway has not accepted yet serves
+	// no one: report that instead of Available, so the condition, not the
+	// presence of status.consumerPortal, is the portal's readiness signal.
+	if status == conditionTrue && !routesReady {
+		status, reason, message = conditionFalse, ReasonRoutesNotReady, routesNotReadyMessage
+	}
+	// Name the sign-in mode so an admin can tell OIDC from OpenShift sign-in
+	// without reading the proxy arguments.
+	message = withSignInMode(message, mode)
 	// observedGeneration identifies the generation whose resources the
 	// assessment was based on: the reconciliation's AITenant snapshot, not
 	// whatever generation is live by the time the condition is published.
@@ -524,16 +541,31 @@ func upsertProxyCondition(conditions []any, condition map[string]any) ([]any, bo
 		// assessments alternate between detailed and detail-less).
 		// The kept detail must also pass the current redaction: a message
 		// published before a redaction fix must not be preserved forever.
+		// Both messages may carry the sign-in mode suffix; compare without it,
+		// and only keep the old detail when the mode is the same.
 		existingMessage, _ := em["message"].(string)
+		newMessage, _ := condition["message"].(string)
+		existingBase, existingMode := splitSignInMode(existingMessage)
+		newBase, newSuffixMode := splitSignInMode(newMessage)
+		// Messages written before the mode suffix existed were all OIDC: the
+		// first reconcile after an upgrade must keep their captured detail.
+		newMode := newSuffixMode
+		if existingMode == "" {
+			existingMode = ModeOIDC
+		}
+		if newMode == "" {
+			newMode = ModeOIDC
+		}
 		sameGeneration := conditionNumber(em["observedGeneration"]) == conditionNumber(condition["observedGeneration"])
 		if contentChanged && em["reason"] == condition["reason"] && em["status"] == condition["status"] && sameGeneration &&
-			condition["message"] == proxyUnavailableMessage && strings.HasPrefix(existingMessage, proxyUnavailableMessage+": ") &&
-			detailIsClean(strings.TrimPrefix(existingMessage, proxyUnavailableMessage+": ")) {
-			// Status, reason and generation are equal and only the message
-			// differed, so keeping the existing message leaves nothing to
-			// write.
-			condition["message"] = existingMessage
-			contentChanged = false
+			existingMode == newMode &&
+			newBase == proxyUnavailableMessage && strings.HasPrefix(existingBase, proxyUnavailableMessage+": ") &&
+			detailIsClean(strings.TrimPrefix(existingBase, proxyUnavailableMessage+": ")) {
+			// Status, reason and generation are equal: keep the captured
+			// detail, in the new message's suffix form (a legacy unsuffixed
+			// message gains the mode once, then stays stable).
+			condition["message"] = withSignInMode(existingBase, newSuffixMode)
+			contentChanged = condition["message"] != em["message"]
 		}
 		if contentChanged {
 			conditions[i] = condition
@@ -543,6 +575,28 @@ func upsertProxyCondition(conditions []any, condition map[string]any) ([]any, bo
 	}
 	condition["lastTransitionTime"] = now
 	return append(conditions, condition), true
+}
+
+// signInModeSuffix wraps the sign-in mode appended to condition messages.
+const signInModeSuffixStart, signInModeSuffixEnd = " (sign-in: ", ")"
+
+// withSignInMode appends the sign-in mode to a condition message.
+func withSignInMode(message string, mode Mode) string {
+	if mode == "" {
+		return message
+	}
+	return message + signInModeSuffixStart + string(mode) + signInModeSuffixEnd
+}
+
+// splitSignInMode separates a trailing sign-in mode suffix from a condition
+// message; messages without one return an empty mode.
+func splitSignInMode(message string) (base string, mode Mode) {
+	for _, m := range []Mode{ModeOIDC, ModeOpenShift} {
+		if suffix := signInModeSuffixStart + string(m) + signInModeSuffixEnd; strings.HasSuffix(message, suffix) {
+			return strings.TrimSuffix(message, suffix), m
+		}
+	}
+	return message, ""
 }
 
 // conditionNumber normalizes a condition's numeric field for comparison
