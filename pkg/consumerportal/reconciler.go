@@ -529,6 +529,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		CredentialsHash:     credentialsHash,
 		RefreshInterval:     RefreshInterval(aitenant),
 		CookieExpire:        CookieExpire(aitenant),
+		TokenReviewAudience: auth.tokenReviewAudience(),
 	})
 	if err := render.Apply(ctx, r.Client, resources); err != nil {
 		return ctrl.Result{}, fmt.Errorf("apply: %w", err)

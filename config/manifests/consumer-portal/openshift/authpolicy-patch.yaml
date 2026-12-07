@@ -14,9 +14,13 @@
   path: /spec/rules/authentication/direct-token
   value:
     priority: 0
+    # The audience must be named explicitly: with none, Authorino reviews
+    # the token against the protected service's host name, which no token
+    # carries. The value is rendered from the cluster's service account
+    # issuer (see pkg/consumerportal).
     kubernetesTokenReview:
       audiences:
-        - https://kubernetes.default.svc
+        - CONSUMER_PORTAL_TOKENREVIEW_AUDIENCE
     credentials:
       authorizationHeader:
         prefix: Bearer

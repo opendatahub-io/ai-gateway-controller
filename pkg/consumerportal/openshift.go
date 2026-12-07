@@ -65,6 +65,10 @@ const (
 	// the default AITenant has no spec.oidc and the cluster has no OpenShift
 	// OAuth server to fall back to.
 	ReasonClusterAuthUnsupported = "ClusterAuthUnsupported"
+
+	// DefaultTokenReviewAudience is the TokenReview audience used when the
+	// cluster's service account issuer is not set.
+	DefaultTokenReviewAudience = "https://kubernetes.default.svc" // #nosec G101 -- public audience URL, not a credential
 	// ReasonOAuthClientConflict is the ConsumerPortalProxyReady reason when an
 	// OAuthClient with the portal's name exists but belongs to someone else.
 	ReasonOAuthClientConflict = "OAuthClientConflict"
@@ -106,6 +110,20 @@ type clusterAuth struct {
 	openShiftOAuth bool
 	// authType is the reported spec.type, for messages.
 	authType string
+	// serviceAccountIssuer is the cluster's spec.serviceAccountIssuer: the
+	// audience the API server mints service account and OpenShift OAuth
+	// tokens for. It is the TokenReview audience of the OpenShift-mode
+	// session AuthPolicy.
+	serviceAccountIssuer string
+}
+
+// tokenReviewAudience returns the TokenReview audience for the session
+// AuthPolicy, falling back to the default when the issuer is not set.
+func (a clusterAuth) tokenReviewAudience() string {
+	if a.serviceAccountIssuer != "" {
+		return a.serviceAccountIssuer
+	}
+	return DefaultTokenReviewAudience
 }
 
 // clusterAuthentication reads authentications.config.openshift.io/cluster.
@@ -121,9 +139,11 @@ func (r *Reconciler) clusterAuthentication(ctx context.Context) (clusterAuth, er
 		return clusterAuth{}, fmt.Errorf("get Authentication %s: %w", clusterAuthenticationName, err)
 	}
 	authType, _, _ := unstructured.NestedString(auth.Object, "spec", "type")
+	issuer, _, _ := unstructured.NestedString(auth.Object, "spec", "serviceAccountIssuer")
 	return clusterAuth{
-		openShiftOAuth: authType == "" || authType == "IntegratedOAuth",
-		authType:       authType,
+		openShiftOAuth:       authType == "" || authType == "IntegratedOAuth",
+		authType:             authType,
+		serviceAccountIssuer: issuer,
 	}, nil
 }
 

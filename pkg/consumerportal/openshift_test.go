@@ -52,6 +52,47 @@ func clusterAuthenticationObject(authType string) *unstructured.Unstructured {
 	return u
 }
 
+// clusterAuthenticationWithIssuer is a cluster Authentication that carries
+// a service account issuer.
+func clusterAuthenticationWithIssuer(authType, issuer string) *unstructured.Unstructured {
+	u := clusterAuthenticationObject(authType)
+	u.Object["spec"] = map[string]any{"type": authType, "serviceAccountIssuer": issuer}
+	return u
+}
+
+// The TokenReview audience is the discovered service account issuer, with
+// the default as fallback when it is not set.
+func TestClusterAuthenticationTokenReviewAudience(t *testing.T) {
+	cases := map[string]struct {
+		objects []client.Object
+		want    string
+	}{
+		"issuer discovered": {
+			objects: []client.Object{clusterAuthenticationWithIssuer("IntegratedOAuth", "https://api.hcp.example.com:6443")},
+			want:    "https://api.hcp.example.com:6443",
+		},
+		"empty issuer falls back to the default": {
+			objects: []client.Object{clusterAuthenticationObject("")},
+			want:    DefaultTokenReviewAudience,
+		},
+		"no Authentication config falls back to the default": {
+			want: DefaultTokenReviewAudience,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			r, _ := newReconciler(t, tc.objects...)
+			auth, err := r.clusterAuthentication(context.Background())
+			if err != nil {
+				t.Fatalf("clusterAuthentication: %v", err)
+			}
+			if got := auth.tokenReviewAudience(); got != tc.want {
+				t.Errorf("tokenReviewAudience = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func getOAuthClient(t *testing.T, c client.Client, name string) (*unstructured.Unstructured, error) {
 	t.Helper()
 	u := &unstructured.Unstructured{}
@@ -153,13 +194,13 @@ func TestClusterAuthenticationTypes(t *testing.T) {
 	}
 }
 
-func renderOpenShiftResources(t *testing.T) []unstructured.Unstructured {
+func renderOpenShiftResources(t *testing.T, paramOpts ...func(*Params)) []unstructured.Unstructured {
 	t.Helper()
 	built, err := render.Build(testOpenShiftManifestPath)
 	if err != nil {
 		t.Fatalf("render.Build: %v", err)
 	}
-	return Render(built, Params{
+	params := Params{
 		Namespace:           testInfraNamespace,
 		DashboardNamespace:  DefaultDashboardNamespace,
 		Image:               "quay.io/example/kube-auth-proxy:test",
@@ -170,7 +211,11 @@ func renderOpenShiftResources(t *testing.T) []unstructured.Unstructured {
 		AuthorinoNamespace:  DefaultAuthorinoNamespace,
 		RefreshInterval:     DefaultRefreshInterval,
 		CookieExpire:        DefaultCookieExpire,
-	})
+	}
+	for _, opt := range paramOpts {
+		opt(&params)
+	}
+	return Render(built, params)
 }
 
 func TestRenderOpenShiftDeployment(t *testing.T) {
@@ -221,10 +266,25 @@ func TestRenderOpenShiftSessionAuthPolicy(t *testing.T) {
 	if _, ok := authentication["direct-jwt"]; ok {
 		t.Error("OpenShift mode must not validate the direct token as a JWT")
 	}
+	// The TokenReview audience must be explicit (Authorino falls back to the
+	// protected service's host name without one, which no token carries) and
+	// must come from the cluster's service account issuer rather than a
+	// hardcoded value.
 	audiences, found, _ := unstructured.NestedStringSlice(session.Object,
 		"spec", "rules", "authentication", "direct-token", "kubernetesTokenReview", "audiences")
-	if !found || !slices.Equal(audiences, []string{"https://kubernetes.default.svc"}) {
-		t.Errorf("direct-token TokenReview audiences = %v (found=%t)", audiences, found)
+	if !found || !slices.Equal(audiences, []string{DefaultTokenReviewAudience}) {
+		t.Errorf("direct-token TokenReview audiences = %v (found=%t), want the default %q",
+			audiences, found, DefaultTokenReviewAudience)
+	}
+	// A discovered service account issuer is rendered instead of the default.
+	withIssuer := renderOpenShiftResources(t, func(p *Params) {
+		p.TokenReviewAudience = "https://api.hcp.example.com:6443"
+	})
+	session = findResource(t, withIssuer, "AuthPolicy", "maas-consumer-portal-session")
+	audiences, _, _ = unstructured.NestedStringSlice(session.Object,
+		"spec", "rules", "authentication", "direct-token", "kubernetesTokenReview", "audiences")
+	if !slices.Equal(audiences, []string{"https://api.hcp.example.com:6443"}) {
+		t.Errorf("direct-token TokenReview audiences = %v, want the discovered issuer", audiences)
 	}
 	if _, ok := authentication["browser"]; !ok {
 		t.Error("browser session rule is missing")
