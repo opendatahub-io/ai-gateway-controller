@@ -1142,26 +1142,33 @@ func TestReconcileRefusesAsCRDAbsentWhenTheCRDIsUninstalledUnderARunningControll
 	requireDenied(t, f, res, consumerNS, reasonProviderCRDNotInstalled)
 }
 
-// TestReconcileReportsDiscoveryFailureRatherThanAttributingTheRefusal keeps a
-// broken discovery from being read as a missing CRD. The provider is genuinely
-// absent here, so there is a refusal to publish either way -- but publishing
-// the wrong one names a platform component that is installed.
-func TestReconcileReportsDiscoveryFailureRatherThanAttributingTheRefusal(t *testing.T) {
-	f := newStandardFixture(newGuardrail(consumerNS, nemoName, providerNS))
+// TestReconcileRefusesAMissingProviderWhenDiscoveryAlsoFails closes the gap a
+// broken discovery used to open. The provider GET already returned NotFound, so
+// the provider is gone and the verdict is a refusal whichever way discovery
+// would answer -- it only refines whether to name a deleted CR or an
+// uninstalled CRD. A discovery failure must not keep a confirmed-absent
+// provider's binding accepted, so the policy is refused on the NotFound,
+// defaulting to ProviderNotFound; the reason refines to ProviderCRDNotInstalled
+// on a later reconcile once discovery answers again.
+func TestReconcileRefusesAMissingProviderWhenDiscoveryAlsoFails(t *testing.T) {
+	// Accept the policy first: the previously accepted binding is the one that
+	// must not be left standing once its provider disappears.
+	f := newStandardFixture(
+		newGuardrail(consumerNS, nemoName, providerNS),
+		newNemo(providerNS, nemoName, map[string]any{"from": "All"}),
+	)
+	f.reconcile(t, consumerNS)
+	requireCondition(t, f.reload(t, consumerNS), ConditionAccepted, metav1.ConditionTrue, reasonPolicyAccepted)
+
+	// Provider deleted, and discovery can no longer say whether the CRD
+	// survived the deletion.
+	if err := f.live.Delete(context.Background(), newNemo(providerNS, nemoName, map[string]any{"from": "All"})); err != nil {
+		t.Fatalf("deleting provider: %v", err)
+	}
 	f.reconciler.Discovery = stubDiscovery{err: errors.New("discovery unavailable")}
 
-	_, err := f.reconciler.Reconcile(t.Context(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Namespace: consumerNS, Name: guardrailName},
-	})
-	if err == nil {
-		t.Fatal("Reconcile succeeded with discovery broken, want the error so the reconcile is retried")
-	}
-
-	got := f.reload(t, consumerNS)
-	if len(got.Status.Conditions) != 0 {
-		t.Fatalf("status carries conditions %v; a refusal must not be attributed on a lookup that did not complete",
-			got.Status.Conditions)
-	}
+	res := f.reconcile(t, consumerNS)
+	requireDenied(t, f, res, consumerNS, reasonProviderNotFound)
 }
 
 // TestReconcileRecoversWhenTheProviderCRDIsInstalledLater is the reason the

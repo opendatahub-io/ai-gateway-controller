@@ -146,6 +146,13 @@ func (r *Reconciler) providerReadStaleAfter() time.Duration {
 // the ceiling whenever it is shorter. A zero or negative one is not a missing
 // ceiling but an immediate requeue on every failure, and one longer than the
 // budget would not bound it, so both fall back to the budget itself.
+//
+// The budget is therefore a soft bound, not an exact deadline. The fence fires
+// on the first reconcile after it elapses, and a failing read that has backed
+// off to this ceiling can overshoot by up to one ceiling before that reconcile
+// runs -- a read failing at minute 14 of a 15-minute budget with a 5-minute
+// ceiling is refused at minute 19, not 15. Recovering a transient read quickly
+// is favoured over fencing to the second.
 func (r *Reconciler) retryCeiling() time.Duration {
 	budget := r.providerReadStaleAfter()
 	if r.ResyncInterval > 0 && r.ResyncInterval < budget {
@@ -489,15 +496,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// the question is put to discovery.
 		served, err := providerCRDServed(ctx, r.Discovery)
 		if err != nil {
-			// Same reasoning as the two reads above: back off rather than
-			// attribute a refusal on a lookup that did not complete. Logged
-			// rather than left to the controller's generic error handling,
-			// because the visible effect is a policy whose status simply does
-			// not move, and the reason for that belongs where an operator
-			// looking at this policy will find it.
-			log.Error(err, "cannot tell a missing provider from a missing CRD; leaving the verdict unpublished",
+			// The provider GET already returned NotFound, so the provider is
+			// gone and the verdict is a refusal whichever way discovery would
+			// have answered -- it only refines whether the reason is a deleted
+			// CR or an uninstalled CRD. Failing to refine it is no reason to
+			// keep a confirmed-absent provider's binding accepted, so this
+			// refuses on the NotFound and lets the reason upgrade to
+			// ProviderCRDNotInstalled on a later reconcile once discovery
+			// answers again.
+			log.Error(err, "cannot tell a missing provider from a missing CRD; refusing on the provider NotFound",
 				"provider", provider, "crd", NemoGuardrailsGVK.String())
-			return ctrl.Result{}, fmt.Errorf("checking whether %s is still served: %w", NemoGuardrailsGVK, err)
+			return r.denyBinding(ctx, &guardrail, original, reasonProviderNotFound,
+				"referenced NemoGuardrails provider does not exist")
 		}
 		if !served {
 			log.Info("NemoGuardrails CRD is no longer served; refusing AIGuardrail",
