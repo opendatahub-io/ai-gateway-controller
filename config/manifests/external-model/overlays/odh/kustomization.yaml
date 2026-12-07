@@ -8,6 +8,68 @@ resources:
   - ../../../praxis-extproc/overlays/odh
   - external-model-envoy-filter.yaml
 
+# Object-scoped kube-linter suppressions (survive make get-manifests).
+# See kube-linter-annotations.yaml for rationale / re-arm / follow-ups.
+patches:
+  - target:
+      kind: Deployment
+      name: payload-processing
+    patch: |-
+      - op: add
+        path: /metadata/annotations/ignore-check.kube-linter.io~1use-namespace
+        value: "namespace omitted by design; tenant PostRender/Rename sets gateway namespace at apply"
+      - op: add
+        path: /metadata/annotations/ignore-check.kube-linter.io~1mutable-tag
+        value: "vendored praxis-extproc:dev placeholder; runtime --image / RELATED_IMAGE override (vendor-pin follow-up)"
+  - target:
+      kind: Deployment
+      name: payload-pre-processing
+    patch: |-
+      - op: add
+        path: /metadata/annotations/ignore-check.kube-linter.io~1use-namespace
+        value: "namespace omitted by design; tenant PostRender/Rename sets gateway namespace at apply"
+      - op: add
+        path: /metadata/annotations/ignore-check.kube-linter.io~1mutable-tag
+        value: "vendored praxis-extproc:dev placeholder; runtime --image / RELATED_IMAGE override (vendor-pin follow-up)"
+  - target:
+      kind: Service
+      name: payload-processing
+    patch: |-
+      - op: add
+        path: /metadata/annotations/ignore-check.kube-linter.io~1use-namespace
+        value: "namespace omitted by design; tenant PostRender/Rename sets gateway namespace at apply"
+  - target:
+      kind: Service
+      name: payload-pre-processing
+    patch: |-
+      - op: add
+        path: /metadata/annotations/ignore-check.kube-linter.io~1use-namespace
+        value: "namespace omitted by design; tenant PostRender/Rename sets gateway namespace at apply"
+  - target:
+      kind: Service
+      name: payload-processing-metrics
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          ignore-check.kube-linter.io/use-namespace: "namespace omitted by design; tenant PostRender/Rename sets gateway namespace at apply"
+  - target:
+      kind: ClusterRoleBinding
+      name: payload-processing-metrics-auth
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          ignore-check.kube-linter.io/sa-subject-exists: "runtime Rename rewrites subject to tenant ExtProc SA; placeholder openshift-ingress in overlay"
+  - target:
+      kind: ClusterRoleBinding
+      name: payload-processing-metrics-reader
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          ignore-check.kube-linter.io/sa-subject-exists: "platform SA prometheus-k8s/redhat-ods-monitoring; not created by this corpus"
+
 # The shared filter's response mode is selected by the tenant reconciler from
 # MaasTenantConfig.spec.apiTranslation.enabled. Keep the rendered default
 # BUFFERED so tenants without translation permission retain the existing mode.
