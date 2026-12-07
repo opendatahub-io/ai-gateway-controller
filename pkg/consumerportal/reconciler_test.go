@@ -894,6 +894,46 @@ func TestReconcilePrefersListenerHostnameOverFallbacks(t *testing.T) {
 	assertPortalAppliedWithHostname(t, r, rec, testHostname)
 }
 
+// The portal route sets x-maas-tenant to the AITenant's name and
+// x-maas-api-url to the tenant's maas-api URL.
+func TestReconcileSetsTenantHeaders(t *testing.T) {
+	r, rec := newReconciler(t,
+		newMTC(tenant.DefaultAITenantName, testInfraNamespace),
+		newAITenant(aitenantOpts{issuer: testIssuer}),
+		newGateway(httpsListener(testHostname)),
+		adminCredentialsSecret(),
+		dashboardService(),
+	)
+	res := reconcileMTC(t, r)
+	if res.RequeueAfter != r.ResyncInterval {
+		t.Fatalf("RequeueAfter = %v, want resync interval %v", res.RequeueAfter, r.ResyncInterval)
+	}
+	route := rec.byKey["HTTPRoute/"+testInfraNamespace+"/"+PortalRouteName]
+	if route == nil {
+		t.Fatal("portal HTTPRoute was not applied")
+	}
+	rules, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
+	if len(rules) != 2 {
+		t.Fatalf("portal route has %d rules, want 2", len(rules))
+	}
+	prefixRule, ok := rules[1].(map[string]any)
+	if !ok {
+		t.Fatalf("portal route rule 1 is %T, want map", rules[1])
+	}
+	values := tenantHeaderValues(prefixRule, "x-maas-tenant")
+	if len(values) > 1 {
+		t.Errorf("x-maas-tenant set %d times, want once", len(values))
+	}
+	if len(values) != 1 || values[0] != tenant.DefaultAITenantName {
+		t.Errorf("x-maas-tenant = %v, want [%s]", values, tenant.DefaultAITenantName)
+	}
+	wantURL := "https://" + testHostname + "/maas-api"
+	urls := tenantHeaderValues(prefixRule, "x-maas-api-url")
+	if len(urls) != 1 || urls[0] != wantURL {
+		t.Errorf("x-maas-api-url = %v, want [%s]", urls, wantURL)
+	}
+}
+
 // assertPortalAppliedWithHostname reconciles once and asserts the portal was
 // applied using the given external hostname.
 func assertPortalAppliedWithHostname(t *testing.T, r *Reconciler, rec *recorder, hostname string) {

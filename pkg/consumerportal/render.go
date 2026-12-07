@@ -98,6 +98,9 @@ type Params struct {
 	// CredentialsHash is stamped on the pod template so credential changes
 	// restart the proxy.
 	CredentialsHash string
+	// TenantName is the AITenant name set as the x-maas-tenant request
+	// header on the portal route.
+	TenantName string
 	// RefreshInterval is the proxy --cookie-refresh value.
 	RefreshInterval time.Duration
 	// CookieExpire is the proxy --cookie-expire value.
@@ -123,6 +126,8 @@ func Render(resources []unstructured.Unstructured, p Params) []unstructured.Unst
 		"CONSUMER_PORTAL_COOKIE_EXPIRE", p.CookieExpire.String(),
 		"CONSUMER_PORTAL_DASHBOARD_NAMESPACE", p.DashboardNamespace,
 		"CONSUMER_PORTAL_INFRA_NAMESPACE", p.Namespace,
+		"CONSUMER_PORTAL_TENANT_NAME", p.TenantName,
+		"CONSUMER_PORTAL_TENANT_API_URL", "https://"+p.Hostname+"/maas-api",
 		"CONSUMER_PORTAL_PORTAL_SERVICE_FQDN", portalServiceFQDN,
 		"CONSUMER_PORTAL_PROXY_SERVICE_FQDN", proxyServiceFQDN,
 		"CONSUMER_PORTAL_PROXY_URL", "https://"+proxyServiceFQDN+":4180/oauth2/auth",

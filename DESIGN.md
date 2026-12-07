@@ -696,6 +696,18 @@ routes to report `Accepted` and `ResolvedRefs`. Authorino validates browser
 sessions by calling the proxy's `/oauth2/auth` endpoint directly and redirects
 unauthenticated portal requests to `/oauth2/start`.
 
+The portal route's `/maas-portal` PathPrefix rule also sets two request
+headers for the shared maas-ui BFF: `x-maas-tenant` to the `AITenant`'s name
+(for the default tenant, `models-as-a-service`) and `x-maas-api-url` to that
+tenant's maas-api URL (the external gateway hostname with the `/maas-api`
+prefix). The BFF reads them to determine which tenant to serve the request
+from. Gateway API `set` semantics overwrite any client-supplied value, so
+the headers cannot be spoofed through the gateway (in-cluster callers can
+still reach the BFF directly), but they remain routing hints only, not
+authorization: the service still enforces access with the user's own token.
+The redirect rule for the bare `/maas-portal` path and the
+`maas-consumer-portal-oauth2` route do not set them.
+
 In OIDC mode the proxy reads its client and cookie secrets from
 `maas-consumer-portal-auth-proxy-creds` in the same namespace. Until that Secret
 exists the controller does not apply the proxy.

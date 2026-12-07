@@ -527,6 +527,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		ProviderCAKeys:      caKeys,
 		CABundleHash:        caBundleHash,
 		CredentialsHash:     credentialsHash,
+		TenantName:          aitenant.GetName(),
 		RefreshInterval:     RefreshInterval(aitenant),
 		CookieExpire:        CookieExpire(aitenant),
 	})
