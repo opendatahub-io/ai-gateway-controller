@@ -1,0 +1,16 @@
+# kube-linter object-scoped suppressions for this overlay
+#
+# Applied as targeted JSON6902 patches in kustomization.yaml (not as SMP
+# resources — multi-doc strategic merge hit duplicate resid in this
+# composition). Kept in the controller-owned overlay so `make get-manifests`
+# cannot wipe them from vendored praxis-extproc/.
+#
+# Classes (re-arm = delete the matching patch ops in kustomization.yaml):
+#   - use-namespace on ExtProc Deployments/Services: runtime PostRender/Rename
+#   - mutable-tag on ExtProc Deployments (:dev): vendor-pin / RELATED_IMAGE follow-up
+#   - sa-subject-exists on metrics-auth CRB: runtime Rename of ExtProc SA subject
+#   - sa-subject-exists on metrics-reader CRB: platform SA prometheus-k8s
+#
+# Follow-ups for PR description:
+#   - digest-pin via AIGO/params for controller :odh-stable
+#   - vendor-pin for praxis-extproc :dev

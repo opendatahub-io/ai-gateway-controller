@@ -85,10 +85,13 @@ this file only covers process (PR/CI conventions), not design decisions.
 | `ci.yml` / `shellcheck` | PR + push to `main` | `shellcheck` on `hack/` scripts |
 | `pr-conventions.yml` | PR events | PR title format, DCO, PR size cap — see "Pull request process" |
 | `zizmor.yml` | PR targeting `main` | Security-focused SAST on the GitHub Actions workflow files themselves (template injection, unpinned actions, excessive permissions); results go to the repo's Security tab |
+| `kube-linter.yml` | PR + push to `main` | Renders each shipped Kustomize profile and lints with pinned kube-linter (fail-closed). See [docs/kube-linter.md](docs/kube-linter.md) |
 
 **Run locally before pushing:**
 
 - `make lint` (or `make lint LINT_FIX=true` to auto-fix)
+- `make lint-manifests` if you touched shipped manifests under `config/`
+- `make lint-kube-linter-fixtures` if you changed `.kube-linter.yaml` custom checks
 - `make test`
 - `make build` (runs `tidy`, `lint`, `test`, `binary` together)
 - `shellcheck hack/scripts/*.sh` if you touched vendoring scripts
