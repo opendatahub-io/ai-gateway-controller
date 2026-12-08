@@ -322,7 +322,7 @@ validate_operator_smoke() (
   )
   kustomize build "$tmpcfg/config/default" | kubectl --context "$ctx" apply -f -
   # Single mutate before the first Ready wait: local Kind tags + RELATED_IMAGE for
-  # ApplyParams. A second rollout that only changes env is easy to mis-assert.
+  # ApplyParams. A second rollout that only changes env is easy to assert wrongly.
   kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" patch deploy/ai-gateway-operator \
     --type=json -p='[
       {"op":"replace","path":"/spec/template/spec/containers/0/image","value":"'"${OPERATOR_IMAGE}"'"},

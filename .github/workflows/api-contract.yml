@@ -53,8 +53,10 @@ jobs:
       crd-globs: >-
         config/crd/bases/*.yaml
         config/self/crd/bases/*.yaml
-      # Envtest fixtures copied from other projects — not CRDs this repository ships.
-      crd-exclude-globs: test/envtest/testdata/crds/*.yaml
+      # Envtest fixtures and Kind smoke stubs — not CRDs this repository ships.
+      crd-exclude-globs: >-
+        test/envtest/testdata/crds/*.yaml
+        manifests/pr-testing/**/*.yaml
       baseline-refs: 4fde3ae0af2d21debb8bfc18b3948149ed705e57 # RHOAI 3.6 release baseline
       yq-version: "4.45.1"
       mode: enforce

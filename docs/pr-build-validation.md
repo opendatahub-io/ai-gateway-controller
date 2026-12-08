@@ -105,4 +105,4 @@ Recorded on a throwaway branch then reverted. Each check must go red on its inje
 
 ## Branch protection
 
-Require only **Build Validation Summary**. Do not require the leaf jobs: skipped leafs count as success for required checks.
+Require only **Build Validation Summary**. Do not require the leaf jobs: skipped leaves count as success for required checks.
