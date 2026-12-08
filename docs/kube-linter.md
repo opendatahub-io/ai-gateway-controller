@@ -111,7 +111,9 @@ PASS no-system-group-binding silent: no-system-group-binding silent
 PASS sa-subject-namespace fires: 1 finding(s) for sa-subject-namespace
 PASS sa-subject-namespace silent: sa-subject-namespace silent
 PASS sa-subject-exists cross-ns fires: 1 finding(s) for sa-subject-exists
+PASS sa-subject-exists empty corpus fires: 1 finding(s) for sa-subject-exists
 PASS sa-subject-exists same/explicit-ns silent: sa-subject-exists silent
+PASS sa-subject-exists both-ns-absent silent: sa-subject-exists silent
 ```
 
 Re-run with `make lint-kube-linter-fixtures` after any custom-check edit.

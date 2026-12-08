@@ -39,6 +39,14 @@ assert() { # label check-name expected-count fixture
     failures=$((failures + 1))
     return
   fi
+  # CEL evaluation errors are attributed to the check name in v0.8.3 plain
+  # output; counting them as findings would let a broken expression pass a
+  # positive control. Match the production runner's operational rejection.
+  if grep -qF 'error evaluating CEL check expression:' <<<"$out"; then
+    printf 'FAIL %s: CEL evaluation error (not a finding)\n' "$label" >&2
+    failures=$((failures + 1))
+    return
+  fi
   count="$(grep -c "check: ${check}" <<<"$out" || true)"
   if [ "$status" -gt 1 ]; then
     printf 'FAIL %s: kube-linter exited %s (operational failure)\n' "$label" "$status" >&2
@@ -70,6 +78,8 @@ assert 'no-system-group-binding silent' no-system-group-binding 0 "$fixtures/no-
 assert 'sa-subject-namespace fires' sa-subject-namespace 1 "$fixtures/sa-subject-namespace-positive.yaml"
 assert 'sa-subject-namespace silent' sa-subject-namespace 0 "$fixtures/sa-subject-namespace-negative.yaml"
 assert 'sa-subject-exists cross-ns fires' sa-subject-exists 1 "$fixtures/sa-subject-exists-positive.yaml"
+assert 'sa-subject-exists empty corpus fires' sa-subject-exists 1 "$fixtures/sa-subject-exists-empty-corpus-positive.yaml"
 assert 'sa-subject-exists same/explicit-ns silent' sa-subject-exists 0 "$fixtures/sa-subject-exists-negative.yaml"
+assert 'sa-subject-exists both-ns-absent silent' sa-subject-exists 0 "$fixtures/sa-subject-exists-both-ns-absent-negative.yaml"
 
 exit "$failures"
