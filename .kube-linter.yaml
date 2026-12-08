@@ -189,9 +189,14 @@ customChecks:
         - RoleBinding
         - ClusterRoleBinding
     params:
+      # No "corpus has some ServiceAccount" prerequisite: an empty SA corpus
+      # must still fail the per-subject search (otherwise removing the last SA
+      # silences bindings to that missing account).
+      # Namespace-less RoleBinding subject: compare effective namespaces, including
+      # both metadata.namespaces absent (PostRender assigns the same ns; K8s
+      # resolves an unqualified SA subject in the RoleBinding namespace).
       check: |
         has(object.subjects)
-          && dyn(objects).exists(o, o.kind == "ServiceAccount")
           && dyn(object.subjects).exists(s,
                s.kind == "ServiceAccount"
                && !dyn(objects).exists(o,
@@ -201,6 +206,7 @@ customChecks:
                     && (has(s.namespace)
                         ? (has(o.metadata.namespace) && o.metadata.namespace == s.namespace)
                         : (object.kind != "RoleBinding"
+                           || (!has(object.metadata.namespace) && !has(o.metadata.namespace))
                            || (has(object.metadata.namespace) && has(o.metadata.namespace) && o.metadata.namespace == object.metadata.namespace)))))
           ? "ServiceAccount subject is not created by any manifest in this lint run — the binding grants nothing unless the identity exists elsewhere (platform-provided identities need classification)"
           : ""
