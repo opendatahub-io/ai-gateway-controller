@@ -134,7 +134,6 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
-      actions: write
     needs: [check-relevant-changes, hermetic-preflight]
     if: |
       always() &&

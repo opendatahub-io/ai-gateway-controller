@@ -22,7 +22,7 @@ Local:
 ./scripts/validate-build.sh static
 ./scripts/validate-build.sh hermetic
 ./scripts/validate-build.sh image
-./scripts/validate-build.sh operator-smoke   # needs docker, kind, kubectl
+./scripts/validate-build.sh operator-smoke   # needs docker (or CONTAINER_TOOL), kind, kubectl, kustomize, git, openssl
 ```
 
 ## Already covered elsewhere (not duplicated)

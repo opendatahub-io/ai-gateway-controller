@@ -145,12 +145,19 @@ validate_static() {
 # hermetic_go_preflight proves go.sum is complete enough for an offline build of
 # the shipped package. Matches instructions.md Step 2.1b.
 hermetic_go_preflight() (
-  local workdir modcache mutated toolchain
+  local workdir modcache toolchain
   require_cmd go
   workdir="$(mktemp -d)"
   trap 'chmod -R u+w "$workdir" 2>/dev/null || true; rm -rf "$workdir"' EXIT
   modcache="$workdir/gomodcache"
   toolchain="${GOTOOLCHAIN:-local}"
+
+  # Compare contents, not git status: a dirty but legitimate local go.mod/go.sum
+  # must still pass when preflight does not rewrite either file.
+  cp -a go.mod go.sum "$workdir/"
+  snapshot_ok() {
+    cmp -s "$workdir/go.mod" go.mod && cmp -s "$workdir/go.sum" go.sum
+  }
 
   info "Warming module cache from a copy (so download cannot repair the checkout go.sum)..."
   cp -a . "$workdir/src"
@@ -163,10 +170,10 @@ hermetic_go_preflight() (
   GOTOOLCHAIN="$toolchain" GOMODCACHE="$modcache" GOPROXY=off GOFLAGS="-mod=readonly" \
     CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -o "$workdir/manager" ./cmd/manager
 
-  mutated="$(git status --porcelain -- go.mod go.sum || true)"
-  [ -z "$mutated" ] || {
-    err "go.mod/go.sum mutated by preflight:"
-    printf '%s\n' "$mutated" >&2
+  snapshot_ok || {
+    err "go.mod/go.sum mutated by preflight"
+    diff -u "$workdir/go.mod" go.mod >&2 || true
+    diff -u "$workdir/go.sum" go.sum >&2 || true
     exit 1
   }
   pass "./cmd/manager builds with GOPROXY=off"
@@ -214,18 +221,32 @@ validate_image() {
   set +e
   local out
   out="$("$CONTAINER_TOOL" run --rm --user 1001 --platform="$PLATFORM" "$IMAGE" 2>&1)"
-  local status=$?
+  local rc=$?
   set -e
   if printf '%s' "$out" | grep -qiE 'no such file|manifest-path|stat /config/manifests'; then
     err "controller failed on staged manifests:"
     printf '%s\n' "$out" >&2
     exit 1
   fi
-  if [ "$status" -eq 0 ]; then
+  # Docker/podman client failures (125) and exec failures (126/127) must not
+  # count as a successful "controller started" signal.
+  case "$rc" in
+    125|126|127)
+      err "container runtime failed before controller kubeconfig check (exit $rc):"
+      printf '%s\n' "$out" >&2
+      exit 1
+      ;;
+  esac
+  if [ "$rc" -eq 0 ]; then
     err "controller exited 0 unexpectedly without a cluster"
     exit 1
   fi
-  pass "non-root entrypoint runs (exit $status; no missing-manifest symptom)"
+  if ! printf '%s' "$out" | grep -qiE 'kubeconfig|no configuration has been provided|unable to load in-cluster'; then
+    err "expected kubeconfig/in-cluster config failure, got exit $rc:"
+    printf '%s\n' "$out" >&2
+    exit 1
+  fi
+  pass "non-root entrypoint runs (exit $rc; kubeconfig failure as expected)"
 }
 
 wait_crd_established() {
@@ -320,7 +341,35 @@ validate_operator_smoke() (
     cd "$tmpcfg/config/manager"
     kustomize edit set image "controller=${OPERATOR_IMAGE}"
   )
-  kustomize build "$tmpcfg/config/default" | kubectl --context "$ctx" apply -f -
+  # Pinned AIGO hardcodes namespace: ai-gateway-system. Align the copy with
+  # OPERATOR_NAMESPACE so later kubectl -n patches hit the same place.
+  (
+    cd "$tmpcfg/config/default"
+    kustomize edit set namespace "$OPERATOR_NAMESPACE"
+  )
+  # namePrefix still yields Namespace/ai-gateway-system; rewrite that object's
+  # metadata.name to OPERATOR_NAMESPACE without renaming Deployments (prefix kept).
+  local rendered="$tmpcfg/rendered.yaml"
+  kustomize build "$tmpcfg/config/default" \
+    | awk -v ns="$OPERATOR_NAMESPACE" '
+        BEGIN { kind=""; inmeta=0; replaced=0 }
+        /^---/ {
+          if (kind == "Namespace" && replaced == 0) { exit 1 }
+          kind=""; inmeta=0; replaced=0; print; next
+        }
+        /^kind:[[:space:]]*/ { kind=$2 }
+        /^metadata:/ { inmeta=1; print; next }
+        inmeta && /^  name:/ {
+          if (kind == "Namespace") { print "  name: " ns; replaced=1; inmeta=0; next }
+        }
+        inmeta && /^[^[:space:]]/ { inmeta=0 }
+        { print }
+        END { if (kind == "Namespace" && replaced == 0) exit 1 }
+      ' > "$rendered" || {
+        err "failed to apply OPERATOR_NAMESPACE=$OPERATOR_NAMESPACE to rendered Namespace"
+        exit 1
+      }
+  kubectl --context "$ctx" apply -f "$rendered"
   # Single mutate before the first Ready wait: local Kind tags + RELATED_IMAGE for
   # ApplyParams. A second rollout that only changes env is easy to assert wrongly.
   kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" patch deploy/ai-gateway-operator \
@@ -438,11 +487,20 @@ validate_operator_smoke() (
   pass "reconcile evidence on AIGateway (observedGeneration or DeploymentsAvailable)"
 
   # Operator itself must not be crash-looping while we assert.
-  local op_restarts
-  op_restarts="$(kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" get pods \
+  local op_restarts=""
+  if ! op_restarts="$(kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" get pods \
     -l app.kubernetes.io/name=ai-gateway-operator \
-    -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}' 2>/dev/null || echo 0)"
-  if [ "${op_restarts:-0}" != "0" ]; then
+    -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}')"; then
+    err "failed to read ai-gateway-operator restartCount"
+    dump_operator_diagnostics
+    exit 1
+  fi
+  if [ -z "$op_restarts" ]; then
+    err "ai-gateway-operator restartCount missing (no matching pod/containerStatuses?)"
+    dump_operator_diagnostics
+    exit 1
+  fi
+  if [ "$op_restarts" != "0" ]; then
     err "ai-gateway-operator restarted ${op_restarts} time(s)"
     dump_operator_diagnostics
     exit 1
