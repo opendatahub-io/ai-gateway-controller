@@ -63,10 +63,12 @@ annotations with rationale and re-arm notes:
 | --- | --- | --- |
 | `ClusterRoleBinding/ai-gateway-controller-rolebinding` | `access-to-create-pods`, `access-to-secrets` | Expected: per-tenant ExtProc Deployments and `agc-cred-*` Secret copies |
 | `Deployment/ai-gateway-controller` | `mutable-tag` | `params.env` `:odh-stable` placeholder; digest pin via AIGO/params (follow-up) |
-| ExtProc Deployments/Services in `external-model` ODH overlay (JSON6902 patches) | `use-namespace`, `mutable-tag` | Runtime PostRender/Rename; vendored `:dev` until vendor-pin follow-up |
+| ExtProc Deployments (`payload-processing`, `payload-pre-processing`) in `external-model` ODH overlay (JSON6902 patches) | `use-namespace`, `mutable-tag` | Runtime PostRender/Rename; vendored `:dev` until vendor-pin follow-up |
+| ExtProc Services (`payload-processing`, `payload-pre-processing`, `payload-processing-metrics`) in `external-model` ODH overlay | `use-namespace` | Runtime PostRender/Rename; Services have no image tag |
 | `ClusterRoleBinding/payload-processing-metrics-auth` | `sa-subject-exists` | Runtime Rename of ExtProc SA; overlay placeholder `openshift-ingress` |
 | `ClusterRoleBinding/payload-processing-metrics-reader` | `sa-subject-exists` | Platform SA `prometheus-k8s` / `redhat-ods-monitoring` |
-| consumer-portal Deployment/Service | `use-namespace`, `mutable-tag`, `read-secret-from-env-var` | Render `SetNamespace` / image token; oauth2-proxy env secret contract |
+| consumer-portal Deployment | `use-namespace`, `mutable-tag`, `read-secret-from-env-var` | Render `SetNamespace` / image token; oauth2-proxy env secret contract |
+| consumer-portal Service | `use-namespace` | Render `SetNamespace`; Service has no image tag or secret env |
 
 ExtProc suppressions live as patches under
 `config/manifests/external-model/overlays/odh/` so `make get-manifests` cannot
