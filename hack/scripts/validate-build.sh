@@ -205,17 +205,19 @@ validate_image() {
   cid="$("$CONTAINER_TOOL" create --platform="$PLATFORM" "$IMAGE")"
   trap '"$CONTAINER_TOOL" rm -f "$cid" >/dev/null 2>&1 || true' RETURN
 
-  local p
+  local p dest
   for p in \
     /config/manifests/praxis-extproc \
     /config/manifests/external-model \
     /config/manifests/consumer-portal
   do
-    if ! "$CONTAINER_TOOL" cp "$cid:$p" /tmp/aigc-manifest-check >/dev/null 2>&1; then
+    dest="$(mktemp -d)"
+    if ! "$CONTAINER_TOOL" cp "$cid:$p" "$dest" >/dev/null 2>&1; then
+      rm -rf "$dest"
       err "image missing staged path $p"
       exit 1
     fi
-    rm -rf /tmp/aigc-manifest-check
+    rm -rf "$dest"
   done
   pass "image contains /config/manifests/{praxis-extproc,external-model,consumer-portal}"
 
@@ -294,6 +296,24 @@ dump_operator_diagnostics() {
   echo "::endgroup::"
 }
 
+# kind load docker-image shells out to docker even when Kind's provider is
+# Podman. save + load image-archive works with CONTAINER_TOOL=docker|podman.
+kind_load_image() {
+  local img="$1" archive
+  archive="$(mktemp)"
+  if ! "$CONTAINER_TOOL" save -o "$archive" "$img"; then
+    rm -f "$archive"
+    err "failed to save image $img via $CONTAINER_TOOL"
+    return 1
+  fi
+  if ! kind load image-archive "$archive" --name "$CLUSTER_NAME"; then
+    rm -f "$archive"
+    err "failed to load image-archive for $img into Kind cluster $CLUSTER_NAME"
+    return 1
+  fi
+  rm -f "$archive"
+}
+
 # Subshell so EXIT traps cannot see stale function-locals (LEARNINGS.md).
 validate_operator_smoke() (
   resolve_konflux_target
@@ -331,8 +351,8 @@ validate_operator_smoke() (
   kind create cluster --name "$CLUSTER_NAME" --wait 120s
   ctx="kind-${CLUSTER_NAME}"
 
-  kind load docker-image "$IMAGE" --name "$CLUSTER_NAME"
-  kind load docker-image "$OPERATOR_IMAGE" --name "$CLUSTER_NAME"
+  kind_load_image "$IMAGE"
+  kind_load_image "$OPERATOR_IMAGE"
   pass "loaded controller + operator images into Kind"
 
   # Avoid `make deploy`: resolve-image-ref.sh defaults CONTAINER_TOOL=podman and
