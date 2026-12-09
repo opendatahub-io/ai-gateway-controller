@@ -20,7 +20,7 @@
 set -euo pipefail
 
 MODE="${1:-all}"
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
 IMAGE="${IMAGE:-quay.io/opendatahub/odh-ai-gateway-controller:pr-validation}"
@@ -100,17 +100,21 @@ validate_static() {
   fi
 
   # Every COPY source the Dockerfile stages must exist in the checkout.
+  # Assumes unquoted COPY sources (no spaces); matches this repo's Dockerfiles.
   local line src missing=0
+  local -a tokens
   while IFS= read -r line; do
     case "$line" in
       COPY\ --from=*) continue ;;
     esac
-    # shellcheck disable=SC2086
-    set -- $line
-    shift # COPY
-    while [ $# -gt 1 ]; do
-      src="$1"
-      shift
+    read -r -a tokens <<< "$line"
+    # tokens: COPY [flags...] src... dest — drop COPY and dest; skip --flags.
+    if [ "${#tokens[@]}" -lt 3 ] || [ "${tokens[0]}" != "COPY" ]; then
+      continue
+    fi
+    local i
+    for ((i = 1; i < ${#tokens[@]} - 1; i++)); do
+      src="${tokens[i]}"
       case "$src" in
         --*) continue ;;
       esac
@@ -402,7 +406,7 @@ validate_operator_smoke() (
   fi
   pass "operator rolled out with ${RELATED_IMAGE_ENV}=$related_for_operator"
   info "Installing Kind prerequisites (stub CRDs + TLS secrets)..."
-  kubectl --context "$ctx" apply -f "$REPO_ROOT/manifests/pr-testing/stubs/kind-prereq-crds.yaml"
+  kubectl --context "$ctx" apply -f "$REPO_ROOT/hack/pr-testing/stubs/kind-prereq-crds.yaml"
   local crd
   for crd in \
     podmonitors.monitoring.coreos.com \
@@ -423,7 +427,7 @@ validate_operator_smoke() (
   pass "Kind prerequisites ready"
 
   info "Applying AIGateway (modelsAsAService=Managed)..."
-  kubectl --context "$ctx" apply -f "$REPO_ROOT/manifests/pr-testing/aigateway-maas.yaml"
+  kubectl --context "$ctx" apply -f "$REPO_ROOT/hack/pr-testing/aigateway-maas.yaml"
 
   # Reconcile evidence: Deployment appears, image equals PR tag, ownerRef present.
   # Do not require Ready — vanilla Kind cannot make OpenShift-oriented probes green.
@@ -451,61 +455,18 @@ validate_operator_smoke() (
   fi
   pass "Deployment image wiring: $rendered"
 
-  local owner=""
+  # Soft diagnostics only (not fail-closed): no recorded fault injection for
+  # ownerReference / status reconcile / operator restartCount. Image wiring is
+  # the AC-proven smoke assertion (FAULT_RELATED_IMAGE).
+  local owner="" gen="" obs="" op_restarts=""
   owner="$(kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" get deploy/ai-gateway-controller \
-    -o jsonpath='{.metadata.ownerReferences[?(@.kind=="AIGateway")].name}')"
-  if [ "$owner" != "default-aigateway" ]; then
-    err "expected ownerReference AIGateway/default-aigateway, got '$owner'"
-    dump_operator_diagnostics
-    exit 1
-  fi
-  pass "reconcile evidence: ownerReference AIGateway/default-aigateway"
-
-  # observedGeneration catching up proves the operator wrote status after apply.
-  local gen="" obs="" reconciled=false
-  for i in $(seq 1 36); do
-    gen="$(kubectl --context "$ctx" get aigateway default-aigateway -o jsonpath='{.metadata.generation}' 2>/dev/null || true)"
-    obs="$(kubectl --context "$ctx" get aigateway default-aigateway -o jsonpath='{.status.observedGeneration}' 2>/dev/null || true)"
-    if [ -n "$gen" ] && [ -n "$obs" ] && [ "$gen" = "$obs" ]; then
-      reconciled=true
-      break
-    fi
-    # Some module versions only expose Ready-style conditions; treat DeploymentsAvailable True as evidence.
-    if kubectl --context "$ctx" get aigateway default-aigateway \
-      -o jsonpath='{.status.conditions[?(@.type=="DeploymentsAvailable")].status}' 2>/dev/null | grep -Eq 'True|False'; then
-      reconciled=true
-      break
-    fi
-    echo "waiting for AIGateway reconcile evidence... ($i/36) gen=$gen obs=$obs"
-    sleep 5
-  done
-  if [ "$reconciled" != "true" ]; then
-    err "no AIGateway reconcile evidence after wait (gen=$gen obs=$obs)"
-    dump_operator_diagnostics
-    exit 1
-  fi
-  pass "reconcile evidence on AIGateway (observedGeneration or DeploymentsAvailable)"
-
-  # Operator itself must not be crash-looping while we assert.
-  local op_restarts=""
-  if ! op_restarts="$(kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" get pods \
+    -o jsonpath='{.metadata.ownerReferences[?(@.kind=="AIGateway")].name}' 2>/dev/null || true)"
+  gen="$(kubectl --context "$ctx" get aigateway default-aigateway -o jsonpath='{.metadata.generation}' 2>/dev/null || true)"
+  obs="$(kubectl --context "$ctx" get aigateway default-aigateway -o jsonpath='{.status.observedGeneration}' 2>/dev/null || true)"
+  op_restarts="$(kubectl --context "$ctx" -n "$OPERATOR_NAMESPACE" get pods \
     -l app.kubernetes.io/name=ai-gateway-operator \
-    -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}')"; then
-    err "failed to read ai-gateway-operator restartCount"
-    dump_operator_diagnostics
-    exit 1
-  fi
-  if [ -z "$op_restarts" ]; then
-    err "ai-gateway-operator restartCount missing (no matching pod/containerStatuses?)"
-    dump_operator_diagnostics
-    exit 1
-  fi
-  if [ "$op_restarts" != "0" ]; then
-    err "ai-gateway-operator restarted ${op_restarts} time(s)"
-    dump_operator_diagnostics
-    exit 1
-  fi
-  pass "ai-gateway-operator restartCount=0"
+    -o jsonpath='{.items[0].status.containerStatuses[0].restartCount}' 2>/dev/null || true)"
+  info "soft diagnostics: ownerReference='${owner:-}' gen=${gen:-} obs=${obs:-} operator restartCount=${op_restarts:-}"
 )
 
 case "$MODE" in

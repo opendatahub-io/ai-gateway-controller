@@ -58,7 +58,7 @@ jobs:
           # ".", but treating every file as relevant would make the gate
           # decorative; match the COPY tree and simulator artifacts instead.
           # No PR-title / label bypass.
-          RELEVANT='^(cmd/|api/|pkg/|config/(manifests|self|crd)/|hack/scripts/get-manifests\.sh|\.tekton/|Dockerfile(\.konflux)?$|\.dockerignore$|go\.(mod|sum)$|Makefile$|tools\.mk$|scripts/validate-build\.sh$|manifests/pr-testing/|\.github/workflows/pr-build-validation\.yml$)'
+          RELEVANT='^(cmd/|api/|pkg/|config/(manifests|self|crd)/|hack/scripts/(get-manifests|validate-build)\.sh$|hack/pr-testing/|\.tekton/|Dockerfile(\.konflux)?$|\.dockerignore$|go\.(mod|sum)$|Makefile$|tools\.mk$|\.github/workflows/pr-build-validation\.yml$)'
           if [ -z "$RELEVANT" ]; then
             echo "❌ RELEVANT must be set" >&2
             exit 1
@@ -98,7 +98,7 @@ jobs:
         id: builder
         run: |
           set -euo pipefail
-          version="$(./scripts/validate-build.sh builder-go)"
+          version="$(./hack/scripts/validate-build.sh builder-go)"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "Builder Go ${version}"
 
@@ -126,7 +126,7 @@ jobs:
                 ;;
             esac
           fi
-          ./scripts/validate-build.sh hermetic
+          ./hack/scripts/validate-build.sh hermetic
 
   image-validation:
     name: Build Container Image
@@ -155,8 +155,8 @@ jobs:
           IMAGE: ${{ env.IMAGE }}
         run: |
           set -euo pipefail
-          chmod +x ./scripts/validate-build.sh
-          ./scripts/validate-build.sh image
+          chmod +x ./hack/scripts/validate-build.sh
+          ./hack/scripts/validate-build.sh image
 
       - name: Save image artifact
         run: |
@@ -241,8 +241,8 @@ jobs:
           GOTOOLCHAIN: local
         run: |
           set -euo pipefail
-          chmod +x ./scripts/validate-build.sh
-          ./scripts/validate-build.sh operator-smoke
+          chmod +x ./hack/scripts/validate-build.sh
+          ./hack/scripts/validate-build.sh operator-smoke
 
   summary:
     name: Build Validation Summary

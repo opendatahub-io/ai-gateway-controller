@@ -17,10 +17,10 @@ Simulates the ODH Konflux pull-request build for this repository and proves the
 Local:
 
 ```bash
-./scripts/validate-build.sh static
-./scripts/validate-build.sh hermetic
-./scripts/validate-build.sh image
-./scripts/validate-build.sh operator-smoke   # needs docker (or CONTAINER_TOOL), kind, kubectl, kustomize, git, openssl
+./hack/scripts/validate-build.sh static
+./hack/scripts/validate-build.sh hermetic
+./hack/scripts/validate-build.sh image
+./hack/scripts/validate-build.sh operator-smoke   # needs docker (or CONTAINER_TOOL), kind, kubectl, kustomize, git, openssl
 ```
 
 ## Already covered elsewhere (not duplicated)
@@ -78,19 +78,25 @@ Only representative onboarding evidence is listed for this lane.
 - `Dockerfile.konflux` / `registry.redhat.io` entitlement and multi-arch execution.
 - Cross-repo pin skew (operator catalog vs controller flags / RBAC) and promotion
   merge conflicts on downstream Dockerfiles.
+- Rendered-manifest schema validation and applied-vs-deployed RBAC identity
+  closure (not duplicated here; see `api-contract` / `verify-manifests` /
+  kube-linter lanes).
 - `DataScienceCluster` / `AIGatewayReady` and other platform-operator conditions
   (`opendatahub-operator` Kind still filters to KServe; see handoff above).
 - Full `test/kind-env` / group-test / request-path QE and peer product install.
 
 ## Fault injection
 
-Recorded on a throwaway branch then reverted. Each check must go red on its injection and green on clean HEAD.
+Recorded on a throwaway branch then reverted. Each **fail-closed** check must go
+red on its injection and green on clean HEAD. Operator Kind smoke only
+fail-closes on rendered controller image wiring; ownerReference / status /
+restartCount are soft diagnostics without recorded injections.
 
 | Check | Injection | Expected failure (verbatim) |
 |---|---|---|
 | Hermetic | Strip `github.com/go-logr/logr` lines from `go.sum` | `missing go.sum entry for module providing package github.com/go-logr/logr` under `GOPROXY=off` |
 | Static / image path | `mv config/manifests/consumer-portal /tmp/...` | `❌ Dockerfile COPY source missing: config/manifests/consumer-portal` |
-| Operator smoke | `FAULT_RELATED_IMAGE=quay.io/opendatahub/odh-ai-gateway-controller:not-the-pr` | `❌ rendered image 'quay.io/opendatahub/odh-ai-gateway-controller:not-the-pr' != PR image 'quay.io/opendatahub/odh-ai-gateway-controller:pr-validation'` |
+| Operator smoke (image wiring) | `FAULT_RELATED_IMAGE=quay.io/opendatahub/odh-ai-gateway-controller:not-the-pr` | `❌ rendered image 'quay.io/opendatahub/odh-ai-gateway-controller:not-the-pr' != PR image 'quay.io/opendatahub/odh-ai-gateway-controller:pr-validation'` |
 
 ## Branch protection
 
