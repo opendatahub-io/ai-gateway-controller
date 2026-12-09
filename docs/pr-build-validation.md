@@ -4,8 +4,6 @@ Simulates the ODH Konflux pull-request build for this repository and proves the
 `RELATED_IMAGE_ODH_AI_GATEWAY_CONTROLLER_IMAGE` wiring through a pinned
 `ai-gateway-operator`.
 
-Tracking: [RHAI-138576](https://issues.redhat.com/browse/RHAI-138576).
-
 ## What runs
 
 | Job | Proves |
@@ -31,7 +29,7 @@ Local:
 - Praxis vendor drift (`make get-manifests`) — `verify-manifests` in `ci.yml`
 - Generated API CRDs — `verify-api-manifests` in `ci.yml`
 - API contract CRD compatibility — `api-contract.yml`
-- kube-linter — [RHAI-138192](https://issues.redhat.com/browse/RHAI-138192) (separate onboarding)
+- kube-linter — `docs/kube-linter.md` / `.github/workflows/kube-linter.yml`
 
 ## Build variants
 
@@ -65,33 +63,24 @@ Bump deliberately when the AIGO deploy contract changes.
 
 Do not treat a green Build Validation Summary as DSC coverage.
 
-## Jira evidence
+## Historical evidence and coverage limits
 
-Searched with `jira-cli` against `https://redhat.atlassian.net` (login `yqin@redhat.com`).
+Only representative onboarding evidence is listed for this lane.
 
-Components that return real work: **AI Gateway**, **Model as a Service** / MaaS-tagged issues.
-`project = RHAI` and `project = RHOAIENG` both accessible.
+| Evidence | Classification | Coverage |
+|---|---|---|
+| Incomplete Go module / `go.sum` → Konflux offline build fails | Build-time | Hermetic preflight + image build |
+| Hardcoded controller image vs `RELATED_IMAGE_*` (disconnected / deploy QE) | Packaging / deploy | Operator Kind smoke asserts rendered Deployment image equals the PR tag |
+| Praxis related-image / ConfigMap env QE | Packaging | Partial — smoke asserts controller image wiring; praxis RELATED_IMAGE stays at the operator pin |
 
-### Historical failures this catches
+### Not covered
 
-| Ticket | Failing test / symptom | Class | Covered by | Proof |
-|---|---|---|---|---|
-| RHAI-130509 | Konflux: `no required module provides package .../api/inference/v1alpha1` | Build-time | Hermetic preflight + image build | Inject missing module import / incomplete `go.sum`; offline build fails |
-| RHAI-129599 | Hardcoded image vs RELATED_IMAGE for disconnected | Packaging | Operator Kind smoke (`RELATED_IMAGE_ODH_AI_GATEWAY_CONTROLLER_IMAGE`) | Inject wrong RELATED_IMAGE value; rendered Deployment image ≠ PR tag |
-| RHOAIENG-101679 / RHOAIENG-100332 | `test_ai_gateway_controller_pods_running` / deployment available | Packaging / deploy | Operator Kind smoke (Deployment appears + image wiring) | Fault-inject RELATED_IMAGE; assertion `rendered != PR image` |
-| RHOAIENG-101684 / RHOAIENG-100337 | `test_ai_gateway_controller_praxis_image_env_from_configmap` | Packaging | Partial — smoke asserts controller image env path; praxis RELATED_IMAGE left at pin default | Documented limit |
-
-### Historical failures this does not catch
-
-| Ticket | Symptom | Why not | Follow-up |
-|---|---|---|---|
-| RHAI-134743 | CrashLoop: `--metrics-secure` on older image | Cross-repo pin skew; current binary **tolerates** unknown flags (RHAI-15815). Kind smoke uses one pin + PR image, not catalog skew | Operator / catalog pin process |
-| RHAI-129999 | `--praxis-image` rename vs operator manifest | Same cross-repo class; flag rename already healed in-tree | AIGO manifest pin bumps |
-| RHAI-135743 | ClusterRole missing `maasmodelrefs` RBAC → late crash | Multi-repo RBAC pin; informer 403 after probes pass | AIGO + odh-operator pin; not image build |
-| RHAI-59026 | `Dockerfile.konflux` / `registry.redhat.io` unpullable on ODH | Explicit v1 gap | Downstream entitlement / separate RHDS job |
-| RHAI-138969 | Upstream auto-merge conflict on `Dockerfile.konflux` | Git merge, not build graph | Promotion workflow |
-| RHAI-136224 / RHAI-23355 | `test_maas_condition_in_dsc` / aigateway e2e blockers | DSC / platform reconcile | `opendatahub-operator` Kind `E2E_TEST_COMPONENT` |
-| RHOAIENG-101680+ | Full MaaS governance / request-path QE | Out of scope for build simulator | group-test / `test/kind-env` |
+- `Dockerfile.konflux` / `registry.redhat.io` entitlement and multi-arch execution.
+- Cross-repo pin skew (operator catalog vs controller flags / RBAC) and promotion
+  merge conflicts on downstream Dockerfiles.
+- `DataScienceCluster` / `AIGatewayReady` and other platform-operator conditions
+  (`opendatahub-operator` Kind still filters to KServe; see handoff above).
+- Full `test/kind-env` / group-test / request-path QE and peer product install.
 
 ## Fault injection
 
