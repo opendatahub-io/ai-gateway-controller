@@ -1,0 +1,74 @@
+# ai-gateway-controller on xKS (non-OpenShift) clusters: the default
+# component without the OpenShift-only RBAC (rbac/ocp) and monitoring
+# (OpenShift-specific ServiceMonitor and monitoring NetworkPolicy). The
+# controller tolerates the missing OpenShift APIs (NoMatch handling); the
+# consumer portal's OpenShift sign-in mode is not available on xKS anyway.
+# Mirrors maas-controller's overlays/xks.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: opendatahub
+
+resources:
+  - ../../crd
+  - ../../rbac
+  - ../../manager
+  - networkpolicy.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: ai-gateway-controller
+      app.kubernetes.io/component: ai-gateway-controller
+      app.kubernetes.io/part-of: aigateway
+
+configMapGenerator:
+  # Keep a stable name because manager.yaml references this ConfigMap directly
+  # through configMapKeyRef.
+  - name: ai-gateway-controller-parameters
+    envs:
+      - params.env
+
+generatorOptions:
+  disableNameSuffixHash: true
+
+replacements:
+  - source:
+      kind: ConfigMap
+      name: ai-gateway-controller-parameters
+      fieldPath: data.ai-gateway-controller-image
+    targets:
+      - select:
+          kind: Deployment
+          name: ai-gateway-controller
+        fieldPaths:
+          - spec.template.spec.containers.[name=manager].image
+
+patches:
+  # xKS has no service-ca operator to create the metrics serving cert Secret,
+  # and the base Deployment mounts it as a required volume, so the pod could
+  # never start. Serve metrics over plain HTTP instead (nothing scrapes them
+  # there — the ServiceMonitor is OpenShift-only) and drop the cert volume.
+  # The base manifest omits metrics flags to tolerate older images; this
+  # overlay adds one deliberately: xKS deployments ship with this tree.
+  - target:
+      kind: Deployment
+      name: ai-gateway-controller
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --metrics-secure=false
+      - op: remove
+        path: /spec/template/spec/containers/0/volumeMounts/0
+      - op: remove
+        path: /spec/template/spec/volumes/0
+  # Nothing scrapes metrics on xKS; the Service also carries the
+  # service-ca annotation that only OpenShift honors.
+  - target:
+      kind: Service
+      name: ai-gateway-controller-metrics
+    patch: |
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: ai-gateway-controller-metrics
+      $patch: delete

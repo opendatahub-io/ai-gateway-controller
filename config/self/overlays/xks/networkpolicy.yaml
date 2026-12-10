@@ -1,0 +1,17 @@
+# The only ingress the controller needs on xKS: kubelet health probes.
+# Metrics stay closed — nothing scrapes them there (the ServiceMonitor is
+# OpenShift-only and not part of this overlay).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ai-gateway-controller-xks-ingress
+spec:
+  podSelector:
+    matchLabels:
+      control-plane: ai-gateway-controller
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8081

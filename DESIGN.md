@@ -994,6 +994,12 @@ ai-gateway-controller/
 │                                         # namespace opendatahub. Kept as a sibling of config/manifests/
 │                                         # (not nested under it) so ai-gateway-operator can vendor exactly
 │                                         # config/self with no exclude_path needed.
+│                                         # OpenShift-only RBAC (Routes, OAuthClients, cluster
+│                                         # Authentication) lives in its own ClusterRole in
+│                                         # config/self/rbac/ocp, which config/self/default includes and
+│                                         # the config/self/overlays/xks overlay omits (along with
+│                                         # monitoring), mirroring maas-controller's XKS split; the
+│                                         # controller tolerates the missing OpenShift APIs there.
 ├── hack/scripts/get-manifests.sh        # pinned-commit vendoring for config/manifests/praxis-extproc/
 ├── Dockerfile                           # single-repo build context
 ├── Makefile, tools.mk                   # build/test/lint/tidy/get-manifests/build-image targets
