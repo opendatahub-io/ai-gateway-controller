@@ -8,6 +8,17 @@ metadata:
   labels:
     app.kubernetes.io/name: maas-consumer-portal-auth-proxy
     app.kubernetes.io/part-of: maas-consumer-portal
+  annotations:
+    # Namespace is applied by pkg/consumerportal Render SetNamespace; overlay
+    # must stay namespaceless. Re-arm: delete when lint corpus is post-render.
+    ignore-check.kube-linter.io/use-namespace: "namespace omitted by design; Render SetNamespace at apply"
+    # Image is the CONSUMER_PORTAL_AUTH_PROXY_IMAGE token until Render substitutes
+    # the real related image. Re-arm: delete when lint uses a substituted digest.
+    ignore-check.kube-linter.io/mutable-tag: "CONSUMER_PORTAL_AUTH_PROXY_IMAGE render token; substituted at apply"
+    # oauth2-proxy reads client/cookie secrets from env (upstream contract);
+    # no volume remount without changing the proxy image expectations.
+    # Re-arm: delete if/when the proxy is configured for file-mounted secrets.
+    ignore-check.kube-linter.io/read-secret-from-env-var: "oauth2-proxy env contract for client/cookie secrets; no volume change now"
 spec:
   # replicas is omitted so admins can scale the proxy without the controller
   # reverting it; the API server defaults a new Deployment to 1.

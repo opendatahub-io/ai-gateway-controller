@@ -13,6 +13,7 @@ help: ##	Display this help.
 PROJECT_DIR := $(shell dirname $(abspath $(lastword $(MAKEFILE_LIST))))
 
 include tools.mk
+include hack/lint-manifests.mk
 
 BINARY_NAME := manager
 BUILD_DIR := $(PROJECT_DIR)/bin

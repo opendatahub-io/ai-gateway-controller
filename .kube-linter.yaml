@@ -1,0 +1,212 @@
+# kube-linter configuration — adapted for ai-gateway-controller
+#
+# Attribution (baseline candidate set): OpenDataHub operator `.kube-linter.yaml`
+#   https://raw.githubusercontent.com/opendatahub-io/opendatahub-operator/4558b26044ce3ed76719e6fb3461357decb5a0b6/.kube-linter.yaml
+#   revision 4558b26044ce3ed76719e6fb3461357decb5a0b6 (2026-01-22)
+#
+# Adaptation target: opendatahub-io/ai-gateway-controller @ 902b13ec
+#   - Controller profile: config/self/default (deployed by ai-gateway-operator)
+#   - Operand profiles: config/manifests/external-model/overlays/odh,
+#     config/manifests/consumer-portal/{base,openshift}
+# Every include/omission/customization below is justified from those renders.
+# Validated against kube-linter v0.8.3 (module golang.stackrox.io/kube-linter).
+
+checks:
+  doNotAutoAddDefaults: true
+  addAllBuiltIn: false
+
+  include:
+    # ===========================================================================
+    # CONTAINER SECURITY - Privilege & Isolation
+    # ===========================================================================
+    # Evidence: manager + ExtProc + consumer-portal Deployments declare
+    # securityContext / capability drop lists; keep the full privilege set.
+    - "privileged-container"
+    - "privilege-escalation-container"
+    - "run-as-non-root"
+    - "host-network"
+    - "host-pid"
+    - "host-ipc"
+    - "docker-sock"
+    - "sensitive-host-mounts"
+    - "writable-host-mount"
+    - "no-read-only-root-fs"
+    # Fixture-proven on v0.8.3: silent when a container declares no
+    # capabilities stanza at all; fires only on a declared stanza —
+    # add: NET_RAW, or a drop list missing NET_RAW/ALL.
+    - "drop-net-raw-capability"
+    - "unsafe-proc-mount"
+    - "unsafe-sysctls"
+
+    # ===========================================================================
+    # RBAC & ACCESS CONTROL
+    # ===========================================================================
+    # Controller ClusterRole creates Deployments and Secrets for per-tenant
+    # ExtProc / credential copies — access-* findings are expected requirements
+    # to classify, not grounds to drop the checks.
+    - "cluster-admin-role-binding"
+    - "access-to-secrets"
+    - "wildcard-in-rules"
+    - "access-to-create-pods"
+    - "no-system-group-binding"
+    - "sa-subject-namespace"
+    - "sa-subject-exists"
+
+    # ===========================================================================
+    # SECRET MANAGEMENT
+    # ===========================================================================
+    - "env-var-secret"
+    - "read-secret-from-env-var"
+
+    # ===========================================================================
+    # SERVICE ACCOUNT SECURITY
+    # ===========================================================================
+    - "default-service-account"
+    - "non-existent-service-account"
+
+    # ===========================================================================
+    # NETWORK SECURITY
+    # ===========================================================================
+    - "privileged-ports"
+    - "ssh-port"
+    - "exposed-services"
+    - "non-isolated-pod"
+
+    # ===========================================================================
+    # RELIABILITY & AVAILABILITY
+    # ===========================================================================
+    - "no-liveness-probe"
+    - "no-readiness-probe"
+    - "liveness-port"
+    - "readiness-port"
+    - "dangling-servicemonitor"
+    # ADAPTATION (extra): each selected profile renders workloads together with
+    # their Services / NetworkPolicies. Silent on the 902b13ec renders; retained
+    # as regression nets for selector / peer drift.
+    # Trade-off if dropped: cross-resource wiring regressions go uncaught.
+    - "dangling-service"
+    - "dangling-networkpolicy"
+    - "dangling-networkpolicypeer-podselector"
+    - "mismatching-selector"
+    # Fixture-proven on v0.8.3: unset-cpu-requirements fires only when
+    # requests.cpu is unset — a container with requests.cpu but no limits.cpu
+    # stays silent. Consumer-portal auth-proxy currently lacks limits.cpu;
+    # that gap is outside this check's coverage.
+    - "unset-cpu-requirements"
+    - "unset-memory-requirements"
+
+    # OMITTED (controller + single-replica operands) — re-arm by uncommenting:
+    # - "no-rolling-update-strategy"  # fires on every Deployment lacking an
+    #                                 # explicit strategy; API default is already
+    #                                 # RollingUpdate (policy preference, not a
+    #                                 # defect on these profiles)
+    # - "minimum-three-replicas"      # controller is deliberate single-replica
+    #                                 # with leader election; operands are also
+    #                                 # single-replica
+    # - "no-anti-affinity"            # silent at 1 replica; not HA-class here
+    # - "dnsconfig-options"           # fires on every pod without dnsConfig
+    # - "restart-policy"              # fires when Deployment omits redundant
+    #                                 # restartPolicy: Always
+
+    # ===========================================================================
+    # NAMESPACE ISOLATION
+    # ===========================================================================
+    # Controller profile sets namespace: opendatahub. Operand overlays omit
+    # namespace by design (runtime PostRender / SetNamespace) — findings there
+    # are render-context, not grounds to drop the check (controller still needs it).
+    - "use-namespace"
+
+    # ===========================================================================
+    # CONFIGURATION HYGIENE
+    # ===========================================================================
+    - "duplicate-env-var"
+
+    # ===========================================================================
+    # IMAGE SECURITY
+    # ===========================================================================
+    # ADAPTATION: omit built-in "latest-tag"; re-register as "mutable-tag" below
+    # with a strictly stronger BlockList (default patterns preserved, plus
+    # :odh-stable and :dev). Evidence at 902b13ec:
+    #   - config/self/default/params.env uses :odh-stable for controller and
+    #     kube-auth-proxy images
+    #   - praxis-extproc overlay images: praxis-extproc:dev
+    # Builtin latest-tag is silent on both. Same-name re-registration errors in
+    # v0.8.3 ("duplicate check name"), so the built-in stays out of include.
+    # Re-arm to baseline: delete mutable-tag customCheck; add "latest-tag" here.
+    - "mutable-tag"
+
+customChecks:
+  # ADAPTATION — stronger image-tag policy (see IMAGE SECURITY above).
+  # Default latest-tag BlockList is regexes
+  #   [.*:(latest)$  ^[^:]*$  (.*/[^:]+)$]
+  # (untagged images + :latest). Keep those and add :odh-stable / :dev only —
+  # a bare "dev" / "latest" string would be a substring match and either miss
+  # untagged images or over-match (e.g. "developer/...").
+  - name: "mutable-tag"
+    description: "Images must not use mutable tags (latest, odh-stable, or dev) or omit a tag"
+    remediation: "Pin images by digest or an immutable version tag"
+    template: "latest-tag"
+    params:
+      BlockList:
+        - ".*:(latest)$"
+        - "^[^:]*$"
+        - "(.*/[^:]+)$"
+        - ".*:(odh-stable)$"
+        - ".*:(dev)$"
+
+  - name: "no-system-group-binding"
+    description: "Ensure ClusterRoleBindings do not target system groups"
+    remediation: "Remove references to system groups (e.g., system:authenticated, system:unauthenticated) from ClusterRoleBinding subjects"
+    template: "cel-expression"
+    scope:
+      objectKinds:
+        - ClusterRoleBinding
+    params:
+      check: |
+        has(object.subjects) && dyn(object.subjects).exists(s, s.kind == "Group" && s.name.startsWith("system:"))
+          ? "ClusterRoleBinding references system group"
+          : ""
+
+  - name: "sa-subject-namespace"
+    description: "ServiceAccount subjects in ClusterRoleBindings must have a namespace"
+    remediation: "Set subjects[].namespace for ServiceAccount subjects in ClusterRoleBindings, or compose the fragment under an overlay whose namespace transformer fills it"
+    template: "cel-expression"
+    scope:
+      objectKinds:
+        - ClusterRoleBinding
+    params:
+      check: |
+        has(object.subjects) && dyn(object.subjects).exists(s, s.kind == "ServiceAccount" && !has(s.namespace))
+          ? "ServiceAccount subject is missing its namespace — a ClusterRoleBinding with such a subject is rejected on apply"
+          : ""
+
+  - name: "sa-subject-exists"
+    description: "ServiceAccount subjects in role bindings must reference a ServiceAccount created by the linted manifests"
+    remediation: "Create the ServiceAccount in the same corpus (lint the full rendered deployment profile), fix the subject name or namespace, or remove the subject; platform-provided identities need explicit classification"
+    template: "cel-expression"
+    scope:
+      objectKinds:
+        - RoleBinding
+        - ClusterRoleBinding
+    params:
+      # No "corpus has some ServiceAccount" prerequisite: an empty SA corpus
+      # must still fail the per-subject search (otherwise removing the last SA
+      # silences bindings to that missing account).
+      # Namespace-less RoleBinding subject: compare effective namespaces, including
+      # both metadata.namespaces absent (PostRender assigns the same ns; K8s
+      # resolves an unqualified SA subject in the RoleBinding namespace).
+      check: |
+        has(object.subjects)
+          && dyn(object.subjects).exists(s,
+               s.kind == "ServiceAccount"
+               && !dyn(objects).exists(o,
+                    o.kind == "ServiceAccount"
+                    && has(o.metadata)
+                    && o.metadata.name == s.name
+                    && (has(s.namespace)
+                        ? (has(o.metadata.namespace) && o.metadata.namespace == s.namespace)
+                        : (object.kind != "RoleBinding"
+                           || (!has(object.metadata.namespace) && !has(o.metadata.namespace))
+                           || (has(object.metadata.namespace) && has(o.metadata.namespace) && o.metadata.namespace == object.metadata.namespace)))))
+          ? "ServiceAccount subject is not created by any manifest in this lint run — the binding grants nothing unless the identity exists elsewhere (platform-provided identities need classification)"
+          : ""
