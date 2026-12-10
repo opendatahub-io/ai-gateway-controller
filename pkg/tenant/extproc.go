@@ -54,7 +54,7 @@ const extprocConfigHashAnnotation = "ai-gateway-controller.opendatahub.io/extpro
 // ExternalModel processor. maxBodyBytes bounds stream_usage_inject buffering
 // (and related translation filters when enabled). responseBodyMode sets the
 // shared ipp Envoy response_body_mode (see resolveExtProcResponseBodyMode).
-func configureSharedExtProc(resources []unstructured.Unstructured, tenantID, gatewayNamespace string, apiTranslation bool, maxBodyBytes int64, responseBodyMode string) error {
+func configureSharedExtProc(resources []unstructured.Unstructured, tenantID, gatewayNamespace string, apiTranslation bool, maxBodyBytes int64, responseBodyMode string, admission *AdmissionConfig) error {
 	wantCM := PayloadProcessingPluginsConfigMapForTenant(tenantID)
 	wantDeploy := PayloadProcessingDeploymentName(tenantID)
 	var configMap *unstructured.Unstructured
@@ -84,7 +84,7 @@ func configureSharedExtProc(resources []unstructured.Unstructured, tenantID, gat
 	if !found {
 		return errors.New("shared ExtProc ConfigMap data is missing")
 	}
-	config := sharedExtProcConfig(apiTranslation, maxBodyBytes)
+	config := sharedExtProcConfig(apiTranslation, maxBodyBytes, admission)
 	data["extproc.yaml"] = config
 	if err := unstructured.SetNestedStringMap(configMap.Object, data, "data"); err != nil {
 		return fmt.Errorf("write shared ExtProc ConfigMap data: %w", err)
@@ -92,6 +92,79 @@ func configureSharedExtProc(resources []unstructured.Unstructured, tenantID, gat
 	configHash := sha256.Sum256([]byte(config))
 	if err := unstructured.SetNestedField(deployment.Object, hex.EncodeToString(configHash[:]), "spec", "template", "metadata", "annotations", extprocConfigHashAnnotation); err != nil {
 		return fmt.Errorf("write shared ExtProc config hash: %w", err)
+	}
+	return nil
+}
+
+// configureSharedAdmissionCredential projects the shared read-only Redis
+// secret into the tenant's shared Praxis Deployment and mounts it where the
+// admission filter reads it. The secret is the same for every tenant: Redis
+// tenancy is soft, so the tenant ID lives in the keys the filter reads, not in
+// a per-tenant credential. The controller never reads the secret value.
+func configureSharedAdmissionCredential(resources []unstructured.Unstructured, tenantID, gatewayNamespace string, admission *AdmissionConfig) error {
+	if admission == nil {
+		return nil
+	}
+	wantDeploy := PayloadProcessingDeploymentName(tenantID)
+	var deployment *unstructured.Unstructured
+	for i := range resources {
+		resource := &resources[i]
+		if resource.GetNamespace() == gatewayNamespace &&
+			resource.GetKind() == "Deployment" && resource.GetName() == wantDeploy {
+			deployment = resource
+			break
+		}
+	}
+	if deployment == nil {
+		return errors.New("shared ExtProc resources are missing the Deployment for metering credentials")
+	}
+
+	volumes, _, err := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "volumes")
+	if err != nil {
+		return fmt.Errorf("read shared ExtProc volumes: %w", err)
+	}
+	volumes = appendOrReplaceNamedVolume(volumes, meteringSecretVolumeName, map[string]any{
+		"name": meteringSecretVolumeName,
+		"projected": map[string]any{"sources": []any{map[string]any{
+			"secret": map[string]any{
+				"name":     MeteringRedisReadSecretName,
+				"optional": true,
+				"items": []any{
+					map[string]any{"key": MeteringRedisURLFile, "path": MeteringRedisURLFile},
+					map[string]any{"key": MeteringRedisUsernameFile, "path": MeteringRedisUsernameFile},
+					map[string]any{"key": MeteringRedisPasswordFile, "path": MeteringRedisPasswordFile},
+				},
+			},
+		}}},
+	})
+	if err := unstructured.SetNestedSlice(deployment.Object, volumes, "spec", "template", "spec", "volumes"); err != nil {
+		return fmt.Errorf("write shared ExtProc volumes: %w", err)
+	}
+
+	containers, found, err := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "containers")
+	if err != nil || !found || len(containers) == 0 {
+		if err == nil {
+			err = errors.New("containers are missing")
+		}
+		return fmt.Errorf("read shared ExtProc containers: %w", err)
+	}
+	container, ok := containers[0].(map[string]any)
+	if !ok {
+		return errors.New("shared ExtProc first container is malformed")
+	}
+	mounts, _, err := unstructured.NestedSlice(container, "volumeMounts")
+	if err != nil {
+		return fmt.Errorf("read shared ExtProc volume mounts: %w", err)
+	}
+	mounts = appendOrReplaceNamedVolume(mounts, meteringSecretVolumeName, map[string]any{
+		"name": meteringSecretVolumeName, "mountPath": MeteringCredentialDir, "readOnly": true,
+	})
+	if err := unstructured.SetNestedSlice(container, mounts, "volumeMounts"); err != nil {
+		return fmt.Errorf("write shared ExtProc volume mounts: %w", err)
+	}
+	containers[0] = container
+	if err := unstructured.SetNestedSlice(deployment.Object, containers, "spec", "template", "spec", "containers"); err != nil {
+		return fmt.Errorf("write shared ExtProc containers: %w", err)
 	}
 	return nil
 }
@@ -183,7 +256,7 @@ func configureSharedExtProcResponseMode(resources []unstructured.Unstructured, t
 //
 // Returns the deterministic Praxis YAML configuration for the shared ipp
 // processor.
-func sharedExtProcConfig(apiTranslation bool, maxBodyBytes int64) string {
+func sharedExtProcConfig(apiTranslation bool, maxBodyBytes int64, admission *AdmissionConfig) string {
 	var b strings.Builder
 	b.WriteString("server:\n")
 	b.WriteString("  grpc_address: \"0.0.0.0:9004\"\n")
@@ -229,6 +302,17 @@ func sharedExtProcConfig(apiTranslation bool, maxBodyBytes int64) string {
 		fmt.Fprintf(&b, "          - %s\n", header)
 	}
 	b.WriteString("      - filter: request_id\n")
+	if admission != nil {
+		b.WriteString("      - filter: admission\n")
+		fmt.Fprintf(&b, "        redis_url_file: %s\n", admission.RedisURLFile)
+		fmt.Fprintf(&b, "        redis_username_file: %s\n", admission.UsernameFile)
+		fmt.Fprintf(&b, "        redis_password_file: %s\n", admission.PasswordFile)
+		// Quote the tenant so namespace names that YAML would otherwise read
+		// as null, an integer, or a boolean still reach the filter as strings.
+		fmt.Fprintf(&b, "        tenant: %q\n", admission.Tenant)
+		fmt.Fprintf(&b, "        fail_open: %t\n", admission.FailOpen)
+		fmt.Fprintf(&b, "        timeout_ms: %d\n", admission.TimeoutMS)
+	}
 	writeStreamUsageInject(&b, maxBodyBytes)
 	if apiTranslation {
 		b.WriteString("      - filter: anthropic_messages_request\n")

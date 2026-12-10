@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -54,6 +55,68 @@ func UsesPraxis(mtc *unstructured.Unstructured) bool {
 	default:
 		return true
 	}
+}
+
+// AdmissionConfig is the per-tenant metering admission configuration rendered
+// into the Praxis chain and mounted as a credential file.
+type AdmissionConfig struct {
+	Tenant       string
+	FailOpen     bool
+	TimeoutMS    int
+	RedisURLFile string
+	UsernameFile string
+	PasswordFile string
+}
+
+// DefaultAdmissionConfig is the fail-closed admission configuration. It is
+// also the configuration applied when a per-tenant override is malformed, so a
+// typo never leaves an earlier fail-open chain running.
+func DefaultAdmissionConfig(tenant string) *AdmissionConfig {
+	return &AdmissionConfig{
+		Tenant:       tenant,
+		FailOpen:     false,
+		TimeoutMS:    DefaultMeteringTimeoutMS,
+		RedisURLFile: MeteringCredentialDir + "/" + MeteringRedisURLFile,
+		UsernameFile: MeteringCredentialDir + "/" + MeteringRedisUsernameFile,
+		PasswordFile: MeteringCredentialDir + "/" + MeteringRedisPasswordFile,
+	}
+}
+
+// AdmissionConfigFor builds the admission configuration for a tenant.
+// Metering is enabled for every tenant once the component is installed;
+// per-tenant annotations only override the failure policy and timeout.
+// Malformed overrides fail closed (an error rather than a silent default) so a
+// typo cannot silently flip the tenant to fail-open.
+//
+// Each override is validated on its own: a malformed fail-open value leaves
+// the fail-closed default in place without discarding a valid timeout, and
+// the configuration is returned alongside the error so the caller applies a
+// closed chain before reporting the typo.
+func AdmissionConfigFor(mtc *unstructured.Unstructured, tenant string) (*AdmissionConfig, error) {
+	if tenant == "" {
+		return nil, errors.New("metering tenancy requires a non-empty tenant identifier")
+	}
+	cfg := DefaultAdmissionConfig(tenant)
+	annotations := mtc.GetAnnotations()
+	var errs []error
+	if raw, ok := annotations[AnnotationMeteringFailOpen]; ok {
+		// Only the documented "true"/"false" spelling is accepted:
+		// strconv.ParseBool also accepts "1", "t", "TRUE", and similar
+		// variants that the API contract does not define.
+		if raw != "true" && raw != "false" {
+			errs = append(errs, fmt.Errorf("annotation %s must be true or false, got %q", AnnotationMeteringFailOpen, raw))
+		} else {
+			cfg.FailOpen = raw == "true"
+		}
+	}
+	if raw, ok := annotations[AnnotationMeteringTimeout]; ok {
+		if value, err := strconv.Atoi(raw); err != nil || value <= 0 {
+			errs = append(errs, fmt.Errorf("annotation %s must be a positive integer, got %q", AnnotationMeteringTimeout, raw))
+		} else {
+			cfg.TimeoutMS = value
+		}
+	}
+	return cfg, errors.Join(errs...)
 }
 
 // APITranslationEnabled reads the authoritative MaaS-owned translation
