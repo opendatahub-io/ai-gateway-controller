@@ -17,10 +17,14 @@ limitations under the License.
 package render
 
 import (
+	"fmt"
 	"os"
+	"reflect"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 )
 
 func TestNormalizeJSONTypesConvertsIntToInt64(t *testing.T) {
@@ -162,7 +166,7 @@ func assertRenderedExtProcResource(t *testing.T, resource map[string]any) string
 			t.Fatalf("tenant-independent shared filter must leave route_cache_action unset: value=%q found=%t err=%v", routeCacheAction, found, err)
 		}
 		if mode != "BUFFERED" || responseMode != "STREAMED" {
-			t.Fatalf("rendered shared post-auth modes = request %q response %q, want BUFFERED/STREAMED defaults (progressive SSE + response plugins)", mode, responseMode)
+			t.Fatalf("rendered shared post-auth modes = request %q response %q, want the vendored BUFFERED/STREAMED (the tenant reconciler overwrites the response modes)", mode, responseMode)
 		}
 		return "post"
 	case "envoy.filters.http.ext_proc.external-model":
@@ -319,5 +323,101 @@ func requireVendoredManifests(t *testing.T, path string) {
 		t.Skipf("vendored manifests not present at %s", path)
 	} else if err != nil {
 		t.Fatalf("inspect vendored manifests: %v", err)
+	}
+}
+
+// sharedPayloadProcessingPatches returns the configPatches of the shared
+// payload-processing EnvoyFilter in resources.
+func sharedPayloadProcessingPatches(t *testing.T, resources []unstructured.Unstructured) []any {
+	t.Helper()
+	for _, resource := range resources {
+		if resource.GetKind() != "EnvoyFilter" || resource.GetName() != "payload-processing" {
+			continue
+		}
+		patches, found, err := unstructured.NestedSlice(resource.Object, "spec", "configPatches")
+		if err != nil || !found {
+			t.Fatalf("payload-processing configPatches: found=%t err=%v", found, err)
+		}
+		return patches
+	}
+	t.Fatal("rendered overlay has no payload-processing EnvoyFilter")
+	return nil
+}
+
+// The controller overlay appends to the vendored payload-processing
+// EnvoyFilter with a JSON patch, which round-trips the object through JSON
+// and can change values: integers of 1,000,000 or more come back as floats.
+func TestOverlayKeepsVendoredSharedEnvoyFilterPatches(t *testing.T) {
+	const manifestPath = "../../config/manifests/external-model/overlays/odh"
+	const vendoredPath = "../../config/manifests/praxis-extproc/overlays/odh/envoy-filter.yaml"
+	requireVendoredManifests(t, vendoredPath)
+	raw, err := os.ReadFile(vendoredPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asJSON, err := yaml.YAMLToJSON(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vendored := &unstructured.Unstructured{}
+	if err := vendored.UnmarshalJSON(asJSON); err != nil {
+		t.Fatal(err)
+	}
+	want, _, err := unstructured.NestedSlice(vendored.Object, "spec", "configPatches")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources, err := Build(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := sharedPayloadProcessingPatches(t, resources)
+	if len(got) != len(want)+2 {
+		t.Fatalf("payload-processing has %d configPatches, want the %d vendored ones plus 2", len(got), len(want))
+	}
+	for i := range want {
+		if !reflect.DeepEqual(got[i], want[i]) {
+			t.Fatalf("configPatches[%d] differs from the vendored file:\ngot  %#v\nwant %#v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestRenderedOverlayDisablesExtProcOnEveryMaaSAPIRoute(t *testing.T) {
+	const manifestPath = "../../config/manifests/external-model/overlays/odh"
+	requireVendoredManifests(t, manifestPath)
+	rendered, err := Build(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources := PostRender(rendered, Params{
+		Namespace: "gw-ns", GatewayName: "gw", Image: "img",
+		MaaSAPIRouteName: "maas-api-route", MaaSAPIRouteNamespace: "maas-infra",
+	})
+	disabled := map[string]int{}
+	for _, raw := range sharedPayloadProcessingPatches(t, resources) {
+		patch, ok := raw.(map[string]any)
+		if !ok || patch["applyTo"] != "HTTP_ROUTE" {
+			continue
+		}
+		name, _, _ := unstructured.NestedString(patch, "match", "routeConfiguration", "vhost", "route", "name")
+		if !strings.Contains(name, "maas-api-route") {
+			continue
+		}
+		for _, filter := range []string{"envoy.filters.http.ext_proc.ipp-pre", "envoy.filters.http.ext_proc.ipp"} {
+			if off, found, _ := unstructured.NestedBool(patch, "patch", "value", "typed_per_filter_config", filter, "disabled"); found && off {
+				disabled[name]++
+			}
+		}
+	}
+	// Rules of maas-api's HTTPRoute: 0 /v1/models, 1 /v1/subscriptions,
+	// 2 /v1/api-keys, 3 /maas-api/v1, 4 /maas-api/health, 5 /v1/me.
+	for rule := range 6 {
+		name := fmt.Sprintf("maas-infra.maas-api-route.%d", rule)
+		if disabled[name] != 2 {
+			t.Errorf("route %s disables %d of ipp-pre and ipp, want both", name, disabled[name])
+		}
+	}
+	if len(disabled) != 6 {
+		t.Errorf("maas-api route disables = %v, want rules 0 to 5 only", disabled)
 	}
 }

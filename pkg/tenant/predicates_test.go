@@ -357,6 +357,16 @@ func TestPluginsConfigMapPredicate(t *testing.T) {
 	if !preds.Update(updateFor(ippOwned, owned)) {
 		t.Error("update away from IPP data on a controller-owned plugins ConfigMap excluded; want admitted")
 	}
+	// Releasing or reclaiming ours changes what is applied and the shared ipp
+	// response mode; other writes to a released one stay excluded.
+	released := owned.DeepCopy()
+	released.Annotations = map[string]string{AnnotationManaged: "false"}
+	if !preds.Update(updateFor(owned, released)) || !preds.Update(updateFor(released, owned)) {
+		t.Error("managed=false added to or removed from a controller-owned plugins ConfigMap excluded; want admitted")
+	}
+	if preds.Update(updateFor(released, released)) {
+		t.Error("write to a released controller-owned plugins ConfigMap admitted; want excluded")
+	}
 	// Removing a leftover ends the migration gate's wait; removing ours must
 	// be re-applied.
 	for _, obj := range []client.Object{owned, leftover} {

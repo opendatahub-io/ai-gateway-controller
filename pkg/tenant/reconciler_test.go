@@ -1392,6 +1392,86 @@ func TestReconcileClaimDoesNotApplyRevokedForce(t *testing.T) {
 	}
 }
 
+// TestReconcileReportsSharedResponseModeAfterEveryApply covers the Event that
+// shows the shared ipp response mode without controller logs: one per apply,
+// which the recorder folds into a series, so it survives an unchanged mode
+// across upgrades and the Event TTL. A shared EnvoyFilter marked
+// opendatahub.io/managed=false is applied like any other, so it can't keep an
+// old mode and needs no Warning.
+func TestReconcileReportsSharedResponseModeAfterEveryApply(t *testing.T) {
+	requireManifests(t)
+	scheme := mtcSchemeForTests()
+	scheme.AddKnownTypeWithName(gvkEnvoyFilter, &unstructured.Unstructured{})
+	mtc := withMTCFinalizer(withMarker(newMTC(DefaultAITenantName, "", PayloadProcessingBackendPraxis, DefaultAITenantName, "ai-tenants"), PayloadProcessingStatusSteady))
+	aitenant := newAITenantOwner(DefaultAITenantName, "ai-tenants", AITenantPhaseActive, "my-gateway", DefaultAITenantName, DefaultAITenantName)
+	unmanaged := &unstructured.Unstructured{}
+	unmanaged.SetGroupVersionKind(gvkEnvoyFilter)
+	unmanaged.SetName(PayloadProcessingEnvoyFilterName(""))
+	unmanaged.SetNamespace(DefaultAITenantName)
+	unmanaged.SetLabels(map[string]string{managedByLabel: render.FieldOwner})
+	unmanaged.SetAnnotations(map[string]string{AnnotationManaged: "false"})
+	rec := &recorder{}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, unmanaged, newGateway("my-gateway", DefaultAITenantName)).WithInterceptorFuncs(rec.funcs()).Build()
+	eventRecorder := events.NewFakeRecorder(10)
+	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", MaaSAPIRouteNameBase: "maas-api-route", ResyncInterval: time.Minute, Recorder: eventRecorder}
+
+	for pass := range 2 {
+		if _, err := r.Reconcile(t.Context(), mtcRequest(DefaultAITenantName)); err != nil {
+			t.Fatalf("pass %d: Reconcile: %v", pass, err)
+		}
+		if len(eventRecorder.Events) != 1 {
+			t.Fatalf("pass %d: events = %d, want one per apply", pass, len(eventRecorder.Events))
+		}
+		if event := <-eventRecorder.Events; !strings.HasPrefix(event, "Normal "+string(causeNoResponseNeeds)+" ") {
+			t.Fatalf("pass %d: event = %q, want Normal %s", pass, event, causeNoResponseNeeds)
+		}
+	}
+
+	names, _, _ := rec.snapshot()
+	kinds := rec.kindSnapshot()
+	applied := 0
+	for i := range names {
+		if kinds[i] == gvkEnvoyFilter.Kind && names[i] == PayloadProcessingEnvoyFilterName("") {
+			applied++
+		}
+	}
+	if applied != 2 {
+		t.Fatalf("shared EnvoyFilter applies = %d, want 2 despite %s=false; kinds=%v names=%v", applied, AnnotationManaged, kinds, names)
+	}
+}
+
+// The Event describes the gateway's shared ipp filter, so a handover pass that
+// holds the EnvoyFilter back reports nothing.
+func TestHandoverReportsSharedResponseModeOnlyWithTheEnvoyFilter(t *testing.T) {
+	standby := StandbyID(handoverTenant)
+	cases := []struct {
+		name        string
+		annotations map[string]string
+		want        int
+	}{
+		{name: "standby staged", want: 0, annotations: map[string]string{
+			AnnotationPayloadProcessingHandover: PayloadProcessingHandoverRequested,
+		}},
+		{name: "standby takes over", want: 1, annotations: map[string]string{
+			AnnotationPayloadProcessingStatus:   PayloadProcessingStatusSteady,
+			AnnotationPayloadProcessingHandover: PayloadProcessingHandoverRequested,
+			AnnotationPraxisStandby:             PraxisStandbyReady,
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHandoverRun(t, tc.annotations, append(extProcDeployments(standby, true), legacyEnvoyFilter())...)
+			eventRecorder := events.NewFakeRecorder(10)
+			h.r.Recorder = eventRecorder
+
+			h.reconcile(t)
+			if got := len(eventRecorder.Events); got != tc.want {
+				t.Fatalf("events = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestReconcileSkipsMigrationMarkerCheckWhenBundleAlreadyExists is the
 // steady-state / crash-recovery guarantee: once status is steady, subsequent
 // reconciles keep applying unconditionally — even without consulting

@@ -265,13 +265,16 @@ func tenantSecretPredicate() predicate.Funcs {
 // while this controller's own applies need no second pass. An update away
 // from IPP-shaped data is admitted whoever owns the ConfigMap, since only that
 // change or a delete can end the gate's wait, and this controller never
-// writes IPP-shaped data. Deletes are always admitted: removing a leftover
-// ends the gate's wait, and a removed rendered ConfigMap must be applied again.
+// writes IPP-shaped data. Adding or removing opendatahub.io/managed=false is
+// admitted too: releasing or reclaiming the ConfigMap changes what is applied
+// and the shared ipp response mode. Deletes are always admitted: removing a
+// leftover ends the gate's wait, and a removed rendered ConfigMap must be
+// applied again.
 func pluginsConfigMapPredicate() predicate.Funcs {
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool { return notControllerOwned(e.Object) },
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return notControllerOwned(e.ObjectNew) || ippShapedConfigMap(e.ObjectOld)
+			return notControllerOwned(e.ObjectNew) || ippShapedConfigMap(e.ObjectOld) || managedFalseChanged(e.ObjectOld, e.ObjectNew)
 		},
 		GenericFunc: func(e event.GenericEvent) bool { return notControllerOwned(e.Object) },
 		DeleteFunc:  func(event.DeleteEvent) bool { return true },
@@ -321,6 +324,10 @@ func (r *Reconciler) maasTenantConfigForRoutingOverlay(ctx context.Context, obj 
 
 // ippShapedConfigMap reports whether obj is a ConfigMap holding legacy IPP
 // plugin configuration.
+func managedFalseChanged(oldObj, newObj client.Object) bool {
+	return (oldObj.GetAnnotations()[AnnotationManaged] == "false") != (newObj.GetAnnotations()[AnnotationManaged] == "false")
+}
+
 func ippShapedConfigMap(obj client.Object) bool {
 	cm, ok := obj.(*corev1.ConfigMap)
 	return ok && isIPPPluginsConfigMapData(cm.Data)
@@ -701,8 +708,12 @@ func (r *Reconciler) reconcilePraxis(ctx context.Context, log logr.Logger, mtc *
 		return ctrl.Result{}, fmt.Errorf("read authoritative MaaS apiTranslation setting: %w", err)
 	}
 	extProcMaxBodyBytes := resolveExtProcMaxBodyBytes(mtc, log)
-	extProcResponseBodyMode := constrainExtProcResponseBodyMode(
-		resolveExtProcResponseBodyMode(mtc, log), apiTranslation, false, log)
+	requestedResponseBodyMode := resolveExtProcResponseBodyMode(mtc, log)
+	responseNeeds, err := r.sharedResponseNeeds(ctx, mtc, resources, namingID, gatewayNamespace, requestedResponseBodyMode, apiTranslation)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	extProcResponseBodyMode, _ := constrainExtProcResponseBodyMode(requestedResponseBodyMode, responseNeeds)
 	if err := configureSharedExtProc(resources, namingID, gatewayNamespace, apiTranslation, extProcMaxBodyBytes, extProcResponseBodyMode); err != nil {
 		return ctrl.Result{}, fmt.Errorf("configure shared ExtProc: %w", err)
 	}
@@ -759,18 +770,15 @@ func (r *Reconciler) reconcilePraxis(ctx context.Context, log logr.Logger, mtc *
 		log.Error(err, "guardrail catalog is incomplete; affected checks fail closed and the rest are published")
 	}
 	r.reportNemoOutsideInfra(ctx, log, tenantNamespace, infraNamespace, pinNemoCalloutsToInfra(callouts, infraNamespace))
-	// Output-phase checks need a BUFFERED response body (Praxis StreamBuffer).
+	// Output-phase checks need a BUFFERED response body (Praxis StreamBuffer),
+	// and the mode above was picked before the callouts were known.
 	// pinNemoCalloutsToInfra has already replaced out-of-infra Output checks
-	// with closed request-only stand-ins, so only remaining response hooks
-	// force BUFFERED over the STREAMED default / annotation. The default stays
-	// STREAMED when no Output callouts remain.
-	if constrained := constrainExtProcResponseBodyMode(
-		extProcResponseBodyMode, false, calloutsNeedResponseBody(callouts), log,
-	); constrained != extProcResponseBodyMode {
-		extProcResponseBodyMode = constrained
-		if err := configureSharedExtProcResponseMode(resources, namingID, extProcResponseBodyMode, apiTranslation); err != nil {
-			return ctrl.Result{}, fmt.Errorf("configure shared ExtProc response mode: %w", err)
-		}
+	// with closed request-only stand-ins, so only remaining response hooks count.
+	responseNeeds.outputChecks = calloutsNeedResponseBody(callouts)
+	extProcResponseBodyMode, responseCause, err := applySharedResponseMode(
+		log, resources, namingID, apiTranslation, requestedResponseBodyMode, responseNeeds, extProcResponseBodyMode)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("configure shared ExtProc response mode: %w", err)
 	}
 	reader := r.APIReader
 	if reader == nil {
@@ -823,6 +831,9 @@ func (r *Reconciler) reconcilePraxis(ctx context.Context, log logr.Logger, mtc *
 	if done, result, err := r.advanceHandover(ctx, log, mtc, plan, gatewayNamespace, envoyFilters); !done {
 		return result, err
 	}
+	// Reported once the shared ipp EnvoyFilter is applied: a staged standby
+	// leaves the gateway on its current filter.
+	r.reportSharedResponseMode(mtc, requestedResponseBodyMode, extProcResponseBodyMode, responseCause)
 	if err := r.cleanupOrphanedIPPHPAs(ctx, namingID, gatewayNamespace, scaling); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -1524,36 +1535,106 @@ func (r *Reconciler) omitUnmanagedReleasedPluginConfigMaps(
 			kept = append(kept, resources[i])
 			continue
 		}
-		current := &unstructured.Unstructured{}
-		current.SetGroupVersionKind(desired.GroupVersionKind())
-		if err := reader.Get(ctx, client.ObjectKeyFromObject(desired), current); err != nil {
-			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-				kept = append(kept, resources[i])
-				continue
-			}
-			return nil, fmt.Errorf("inspect %s %s/%s: %w", desired.GetKind(), desired.GetNamespace(), desired.GetName(), err)
+		ownership, err := livePluginConfigMapOwnership(ctx, reader, forceMigration, desired)
+		if err != nil {
+			return nil, err
 		}
-		if !isManagedFalse(current) {
-			kept = append(kept, resources[i])
+		switch ownership {
+		case pluginConfigMapApplied:
+		case pluginConfigMapReleased:
+			log.Info("leaving plugins ConfigMap untouched",
+				"namespace", desired.GetNamespace(), "name", desired.GetName(), "annotation", AnnotationManaged)
 			continue
+		case pluginConfigMapForceMigrated:
+			log.Info("force-migrating managed=false IPP plugins ConfigMap",
+				"namespace", desired.GetNamespace(), "name", desired.GetName(),
+				"annotation", AnnotationForcePayloadProcessingMigration)
 		}
-		if forceMigration {
-			data, _, err := unstructured.NestedStringMap(current.Object, "data")
-			if err != nil {
-				return nil, fmt.Errorf("read data for %s %s/%s: %w", desired.GetKind(), desired.GetNamespace(), desired.GetName(), err)
-			}
-			if isIPPPluginsConfigMapData(data) {
-				log.Info("force-migrating managed=false IPP plugins ConfigMap",
-					"namespace", desired.GetNamespace(), "name", desired.GetName(),
-					"annotation", AnnotationForcePayloadProcessingMigration)
-				kept = append(kept, resources[i])
-				continue
-			}
-		}
-		log.Info("leaving plugins ConfigMap untouched",
-			"namespace", desired.GetNamespace(), "name", desired.GetName(), "annotation", AnnotationManaged)
+		kept = append(kept, resources[i])
 	}
 	return kept, nil
+}
+
+// pluginConfigMapOwnership is who owns the live copy of a desired plugins
+// ConfigMap.
+type pluginConfigMapOwnership int
+
+const (
+	// pluginConfigMapApplied: missing, or not annotated
+	// opendatahub.io/managed=false, so the rendered content is applied.
+	pluginConfigMapApplied pluginConfigMapOwnership = iota
+	// pluginConfigMapReleased: annotated managed=false and left to the admin.
+	pluginConfigMapReleased
+	// pluginConfigMapForceMigrated: an IPP-shaped managed=false leftover that
+	// AnnotationForcePayloadProcessingMigration overwrites (RHOAIENG-98846).
+	pluginConfigMapForceMigrated
+)
+
+// livePluginConfigMapOwnership reads the live copy of desired, a plugins
+// ConfigMap, with reader and classifies it. A missing ConfigMap, or a missing
+// ConfigMap kind, is applied.
+func livePluginConfigMapOwnership(ctx context.Context, reader client.Reader, forceMigration bool, desired *unstructured.Unstructured) (pluginConfigMapOwnership, error) {
+	current := &unstructured.Unstructured{}
+	current.SetGroupVersionKind(desired.GroupVersionKind())
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(desired), current); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return pluginConfigMapApplied, nil
+		}
+		return pluginConfigMapApplied, fmt.Errorf("inspect %s %s/%s: %w", desired.GetKind(), desired.GetNamespace(), desired.GetName(), err)
+	}
+	if !isManagedFalse(current) {
+		return pluginConfigMapApplied, nil
+	}
+	if forceMigration {
+		data, _, err := unstructured.NestedStringMap(current.Object, "data")
+		if err != nil {
+			return pluginConfigMapApplied, fmt.Errorf("read data for %s %s/%s: %w", desired.GetKind(), desired.GetNamespace(), desired.GetName(), err)
+		}
+		if isIPPPluginsConfigMapData(data) {
+			return pluginConfigMapForceMigrated, nil
+		}
+	}
+	return pluginConfigMapReleased, nil
+}
+
+// sharedResponseNeeds collects the tenant facts the shared ipp response mode
+// depends on, apart from the guardrail callouts. Only an unset annotation reads
+// the live plugins ConfigMap: an explicit one wins over its release.
+func (r *Reconciler) sharedResponseNeeds(
+	ctx context.Context,
+	mtc *unstructured.Unstructured,
+	resources []unstructured.Unstructured,
+	tenantID, gatewayNamespace, requested string,
+	apiTranslation bool,
+) (extProcResponseNeeds, error) {
+	needs := extProcResponseNeeds{apiTranslation: apiTranslation}
+	if requested != "" {
+		return needs, nil
+	}
+	released, err := r.sharedPluginsConfigMapReleased(ctx, mtc, resources, tenantID, gatewayNamespace)
+	needs.releasedPlugins = released
+	return needs, err
+}
+
+// sharedPluginsConfigMapReleased reports whether the tenant's shared plugins
+// ConfigMap in resources is left to the admin, the same decision the apply
+// path makes. The controller can't see which response filters a released
+// ConfigMap configures.
+func (r *Reconciler) sharedPluginsConfigMapReleased(ctx context.Context, mtc *unstructured.Unstructured, resources []unstructured.Unstructured, tenantID, gatewayNamespace string) (bool, error) {
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	name := PayloadProcessingPluginsConfigMapForTenant(tenantID)
+	for i := range resources {
+		desired := &resources[i]
+		if desired.GetKind() != "ConfigMap" || desired.GetNamespace() != gatewayNamespace || desired.GetName() != name {
+			continue
+		}
+		ownership, err := livePluginConfigMapOwnership(ctx, reader, forcePayloadProcessingMigration(mtc), desired)
+		return ownership == pluginConfigMapReleased, err
+	}
+	return false, nil
 }
 
 // reconcileNotPraxis handles a tenant that currently does not opt into

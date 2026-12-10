@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	evenv1 "k8s.io/api/events/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -154,6 +155,90 @@ func annotateTenantConfig(t *testing.T, c client.Client, namespace, key, value s
 	}
 	mtc.SetAnnotations(annotations)
 	require.NoError(t, c.Patch(t.Context(), mtc, client.MergeFrom(base)))
+}
+
+// annotatePluginsConfigMap sets an annotation on the tenant's shared plugins
+// ConfigMap, or removes it when value is empty.
+func annotatePluginsConfigMap(t *testing.T, c client.Client, namespace, key, value string) {
+	t.Helper()
+	var config corev1.ConfigMap
+	require.NoError(t, c.Get(t.Context(), client.ObjectKey{
+		Namespace: gatewayNamespace, Name: tenant.PayloadProcessingPluginsConfigMapForTenant(namespace),
+	}, &config))
+	base := config.DeepCopy()
+	if value == "" {
+		delete(config.Annotations, key)
+	} else {
+		if config.Annotations == nil {
+			config.Annotations = map[string]string{}
+		}
+		config.Annotations[key] = value
+	}
+	require.NoError(t, c.Patch(t.Context(), &config, client.MergeFrom(base)))
+}
+
+// setTenantAPITranslation sets spec.apiTranslation.enabled on the tenant's
+// MaasTenantConfig, as maas-controller does from the AITenant.
+func setTenantAPITranslation(t *testing.T, c client.Client, namespace string, enabled bool) {
+	t.Helper()
+	mtc := tenant.NewMaasTenantConfig()
+	require.NoError(t, c.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: tenant.MaasTenantConfigInstanceName}, mtc))
+	base := mtc.DeepCopy()
+	require.NoError(t, unstructured.SetNestedField(mtc.Object, enabled, "spec", "apiTranslation", "enabled"))
+	require.NoError(t, c.Patch(t.Context(), mtc, client.MergeFrom(base)))
+}
+
+// awaitSharedIPPResponseModes waits until every ipp filter patch in the
+// tenant's shared EnvoyFilter renders the given response header and body
+// modes, with response trailers skipped.
+func awaitSharedIPPResponseModes(t *testing.T, c client.Client, namespace, header, body string, timeout time.Duration) {
+	t.Helper()
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		filter := &unstructured.Unstructured{}
+		filter.SetAPIVersion("networking.istio.io/v1alpha3")
+		filter.SetKind("EnvoyFilter")
+		require.NoError(collect, c.Get(t.Context(), client.ObjectKey{
+			Namespace: gatewayNamespace, Name: tenant.PayloadProcessingEnvoyFilterName(namespace),
+		}, filter))
+		patches, _, err := unstructured.NestedSlice(filter.Object, "spec", "configPatches")
+		require.NoError(collect, err)
+		ipp := 0
+		for _, raw := range patches {
+			patch, ok := raw.(map[string]any)
+			require.True(collect, ok, "config patch = %T, want a map", raw)
+			name, _, nestedErr := unstructured.NestedString(patch, "patch", "value", "name")
+			require.NoError(collect, nestedErr)
+			if name != "envoy.filters.http.ext_proc.ipp" {
+				continue
+			}
+			modes, _, nestedErr := unstructured.NestedStringMap(patch, "patch", "value", "typed_config", "processing_mode")
+			require.NoError(collect, nestedErr)
+			require.Equal(collect, header, modes["response_header_mode"], "ipp response_header_mode")
+			require.Equal(collect, body, modes["response_body_mode"], "ipp response_body_mode")
+			require.Equal(collect, "SKIP", modes["response_trailer_mode"], "ipp response_trailer_mode")
+			ipp++
+		}
+		require.NotZero(collect, ipp, "the tenant's EnvoyFilter has no ipp filter")
+	}, timeout, pollInterval, "the shared ipp filter must render response %s/%s/SKIP", header, body)
+}
+
+// awaitTenantConfigEvent waits until the API server holds an Event on the
+// tenant's MaasTenantConfig with the given type and reason, whose note contains
+// note. The controller publishes it under its shipped permissions.
+func awaitTenantConfigEvent(t *testing.T, c client.Client, namespace, eventType, reason, note string) {
+	t.Helper()
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		var list evenv1.EventList
+		require.NoError(collect, c.List(t.Context(), &list, client.InNamespace(namespace)))
+		for i := range list.Items {
+			event := &list.Items[i]
+			if event.Type == eventType && event.Reason == reason && strings.Contains(event.Note, note) &&
+				event.Regarding.Kind == tenant.MaasTenantConfigGVK.Kind && event.Regarding.Name == tenant.MaasTenantConfigInstanceName {
+				return
+			}
+		}
+		require.Fail(collect, "no such Event", "events: %v", list.Items)
+	}, eventTimeout, pollInterval, "the MaasTenantConfig must get a %s %s Event noting %q", eventType, reason, note)
 }
 
 // awaitExtProcMaxRequests waits until every ExtProc upstream cluster patched

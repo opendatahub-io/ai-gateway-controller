@@ -61,6 +61,7 @@ func startControlPlane(t *testing.T) client.Client {
 			MaaSAPIRouteNameBase: "maas-api-route",
 			ResyncInterval:       time.Minute,
 			Log:                  mgr.GetLogger().WithName("tenant"),
+			Recorder:             mgr.GetEventRecorder("tenant"),
 		}
 		require.NoError(t, tenantController.SetupWithManager(mgr))
 		modelController := &controller.Reconciler{

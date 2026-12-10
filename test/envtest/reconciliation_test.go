@@ -99,6 +99,60 @@ func TestControlPlane(t *testing.T) {
 		awaitExtProcMaxRequests(t, c, namespace, tenant.DefaultExtProcMaxRequests, eventTimeout)
 	})
 
+	t.Run("the shared ipp filter processes responses only for tenants that need them", func(t *testing.T) {
+		// Given an existing Praxis tenant without API translation or the
+		// response-mode annotation.
+		const namespace = "ipp-response-mode"
+		maas := maasFixture{client: c}
+		maas.existingPraxisTenant(t, namespace)
+		awaitPraxisInstalled(t, c, namespace)
+
+		// Then response processing is off: on Envoy 1.36 a streamed ipp
+		// response next to the EPP ends early. An Event says so.
+		awaitSharedIPPResponseModes(t, c, namespace, "SKIP", "NONE", eventuallyTimeout)
+		awaitTenantConfigEvent(t, c, namespace, "Normal", "IPPResponseOff", "SKIP/NONE/SKIP")
+
+		// When an operator asks for STREAMED with the experimental annotation.
+		annotateTenantConfig(t, c, namespace, tenant.AnnotationExtProcResponseBodyMode, "STREAMED")
+		// Then the gateway streams responses, and the Event names the Envoy
+		// fix STREAMED needs.
+		awaitSharedIPPResponseModes(t, c, namespace, "SEND", "STREAMED", eventTimeout)
+		awaitTenantConfigEvent(t, c, namespace, "Normal", "IPPResponseModeFromAnnotation", "envoy#45355")
+
+		// When the annotation is removed.
+		annotateTenantConfig(t, c, namespace, tenant.AnnotationExtProcResponseBodyMode, "")
+		// Then response processing is off again.
+		awaitSharedIPPResponseModes(t, c, namespace, "SKIP", "NONE", eventTimeout)
+
+		// When the plugins ConfigMap is released to hand edits.
+		annotatePluginsConfigMap(t, c, namespace, tenant.AnnotationManaged, "false")
+		// Then responses are buffered for filters the controller can't see.
+		awaitSharedIPPResponseModes(t, c, namespace, "SEND", "BUFFERED", eventTimeout)
+		awaitTenantConfigEvent(t, c, namespace, "Normal", "IPPResponseBufferedForReleasedPlugins", "SEND/BUFFERED/SKIP")
+
+		// When the ConfigMap is reclaimed.
+		annotatePluginsConfigMap(t, c, namespace, tenant.AnnotationManaged, "")
+		// Then response processing is off again.
+		awaitSharedIPPResponseModes(t, c, namespace, "SKIP", "NONE", eventTimeout)
+
+		// When API translation is turned on.
+		setTenantAPITranslation(t, c, namespace, true)
+		// Then responses are buffered for the Messages translation.
+		awaitSharedIPPResponseModes(t, c, namespace, "SEND", "BUFFERED", eventTimeout)
+		awaitTenantConfigEvent(t, c, namespace, "Normal", "IPPResponseBufferedForAPITranslation", "SEND/BUFFERED/SKIP")
+
+		// When an operator asks for NONE, which translation can't work with.
+		annotateTenantConfig(t, c, namespace, tenant.AnnotationExtProcResponseBodyMode, "NONE")
+		// Then a Warning says the value is overridden.
+		awaitTenantConfigEvent(t, c, namespace, "Warning", "IPPResponseModeOverridden", "requests NONE, but the shared ipp filter uses BUFFERED")
+		awaitSharedIPPResponseModes(t, c, namespace, "SEND", "BUFFERED", eventTimeout)
+
+		// When the annotation holds a value the controller doesn't know.
+		annotateTenantConfig(t, c, namespace, tenant.AnnotationExtProcResponseBodyMode, "FULL_DUPLEX_STREAMED")
+		// Then a Warning says the value is ignored.
+		awaitTenantConfigEvent(t, c, namespace, "Warning", "IPPResponseModeInvalid", "FULL_DUPLEX_STREAMED")
+	})
+
 	t.Run("a tenant waiting for the IPP handoff installs Praxis when maas signals cleanup-complete", func(t *testing.T) {
 		// Given a Praxis tenant whose legacy IPP cleanup has not been signalled.
 		const namespace = "handoff-signal"

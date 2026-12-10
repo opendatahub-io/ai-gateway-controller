@@ -391,18 +391,21 @@ content rotation does not alter the pod template; changing the referenced
 Secret set intentionally changes the template and may roll out the tenant
 ExtProc pod.
 
-The shared MaaS/KServe post-auth ExtProc keeps request buffering and streams
-response-body events so the opt-in Anthropic Messages translator can process
-progressive SSE. The default shared `response_body_mode` is `STREAMED` (not
-`BUFFERED`). The experimental annotation
+The shared MaaS/KServe post-auth ExtProc keeps request buffering. Its response
+modes are picked per tenant and rendered together (header, body, trailer):
+`SKIP`/`NONE`/`SKIP` by default, and `SEND`/`BUFFERED`/`SKIP` when API
+translation is enabled, the plugins ConfigMap is released with
+`opendatahub.io/managed=false`, or Output-phase guardrail callouts remain after
+infra pinning. The default never streams: on Envoy 1.36 (OCP 4.22) a streamed
+response next to the EPP's full-duplex ExtProc comes back empty or truncated
+(envoy#47449). The experimental annotation
 `maas.opendatahub.io/experimental-extproc-response-body-mode` can select
-`STREAMED`, `BUFFERED`, or `NONE`. `NONE` falls back to `STREAMED` when API
-translation is enabled. When Output-phase guardrail callouts remain after infra
-pinning, the controller forces `BUFFERED` so Praxis can evaluate response
-checks; without those callouts the default stays `STREAMED`. The Kind
-shared-translation suite proves annotation-only flips reconcile without bumping
-`MaasTenantConfig` generation and that `NONE` stays constrained to `STREAMED`
-while translation is on. Translation filters remain absent when
+`STREAMED`, `BUFFERED`, or `NONE`; `NONE` becomes `BUFFERED` when API
+translation is enabled. The Kind shared-translation suite checks the
+translation-off default, pins `STREAMED` for the progressive SSE checks, checks
+that a buffered translated stream is complete, and proves annotation-only flips
+reconcile without bumping `MaasTenantConfig` generation, including `NONE`
+becoming `BUFFERED` while translation is on. Translation filters remain absent when
 `MaasTenantConfig.spec.apiTranslation.enabled` is omitted or false; ordinary
 shared routes still traverse the ExtProc chain. The Kind qualification covers
 default-off passthrough and an unrelated OpenAI SSE route.
