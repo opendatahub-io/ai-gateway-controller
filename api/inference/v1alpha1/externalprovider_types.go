@@ -74,9 +74,11 @@ type ExternalProviderSpec struct {
 type ExternalProviderStatus struct {
 	// Phase represents the current reconciliation phase.
 	// Ready: all networking resources created and Secret validated.
-	// Failed: reconciliation error (e.g., missing Secret, Istio resource creation failed).
+	// CredentialMissing: a referenced credential Secret is missing or structurally
+	// invalid (see the CredentialResolved condition); recovers when the Secret does.
+	// Failed: reconciliation error (e.g., invalid configuration, Istio resource creation failed).
 	// This reflects controller reconciliation state, not runtime request health.
-	// +kubebuilder:validation:Enum=Pending;Ready;Failed
+	// +kubebuilder:validation:Enum=Pending;Ready;CredentialMissing;Failed
 	// +optional
 	Phase string `json:"phase,omitempty"`
 

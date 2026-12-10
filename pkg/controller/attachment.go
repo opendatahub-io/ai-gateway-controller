@@ -1355,7 +1355,7 @@ func (r *Reconciler) resolveAttachedModel(ctx context.Context, t attachmentTenan
 		return err
 	}
 	set, err := resolver.ResolveWithAPITranslation([]*v1alpha1.ExternalModel{m}, append(providerPtrs, foreign...), t.apiTranslationEnabled)
-	set, _, err = skipUnreadyCredentials(set, err, unready)
+	set, unserved, err := skipUnreadyCredentials(set, err, unready)
 	if err == nil {
 		err = r.validateResolvedCredentials(ctx, set.Routes())
 	}
@@ -1372,12 +1372,16 @@ func (r *Reconciler) resolveAttachedModel(ctx context.Context, t attachmentTenan
 			candidate.reason, candidate.message = reasonRefNotPermitted, denied
 		case errors.Is(err, resolver.ErrNoRoutes):
 			candidate.reason = reasonProviderNotReady
-			if reason, message, ok := unroutedStatus(set, m.Namespace+"/"+m.Name); ok {
+			if message := unserved[m.Namespace+"/"+m.Name]; message != "" {
+				// Every route of this model inherits the credential of an
+				// unready provider: report the upstream dependency.
+				candidate.reason, candidate.message = reasonProviderCredentialNotReady, message
+			} else if reason, message, ok := unroutedStatus(set, m.Namespace+"/"+m.Name); ok {
 				// The skipped references, not only that none resolved.
 				candidate.reason, candidate.message = reason, message
 			}
 		case errors.Is(err, errCredentialNotReady):
-			candidate.reason = reasonProviderNotReady
+			candidate.reason = reasonProviderCredentialNotReady
 		}
 		return nil
 	}
@@ -2217,6 +2221,11 @@ func (r *Reconciler) applyCredentialCopies(ctx context.Context, a attachedModel,
 		value, ok := source.Data[copied.key]
 		if !ok {
 			return fmt.Errorf("%w: Secret %s/%s is missing key %s", errCredentialNotReady, copied.sourceNamespace, copied.sourceName, copied.key)
+		}
+		if len(value) == 0 {
+			// One contract with validateProviderCredential: an empty value is
+			// a structural failure, never copied into a tenant credential.
+			return fmt.Errorf("%w: Secret %s/%s has an empty key %s", errCredentialNotReady, copied.sourceNamespace, copied.sourceName, copied.key)
 		}
 		annotations := map[string]any{annotationCredentialSource: copied.source()}
 		if copied.header != "" {

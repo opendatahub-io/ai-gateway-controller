@@ -124,7 +124,13 @@ func (r *Reconciler) foreignProviders(ctx context.Context, modelNamespace, gatew
 			if err := r.validateProviderCredential(ctx, checked); transientReadError(err) {
 				return nil, nil, err
 			} else if err != nil {
-				unready[key] = fmt.Sprintf("the credential of ExternalProvider %s is not ready for references that inherit its auth", key)
+				// The typed reason (SecretNotFound, KeyMissing, KeyEmpty)
+				// matches what the provider's own status reports.
+				unreadyMessage := fmt.Sprintf("the credential of ExternalProvider %s is not ready for references that inherit its auth", key)
+				if cred, ok := asCredentialFailure(err); ok {
+					unreadyMessage += " (" + cred.reason + ")"
+				}
+				unready[key] = unreadyMessage
 			}
 		}
 		providers = append(providers, checked)
@@ -148,7 +154,7 @@ func skipUnreadyCredentials(set *resolver.ResolvedRouteSet, err error, unready m
 		kept, message := model.Routes[:0], ""
 		for _, route := range model.Routes {
 			if skip, ok := unready[types.NamespacedName{Namespace: route.ProviderNamespace, Name: route.Provider}]; ok && route.SecretRefNamespace() == route.ProviderNamespace {
-				model.Skips = append(model.Skips, resolver.Skip{ModelRef: model.ModelRef, ProviderRef: route.Provider, Reason: resolver.SkipProviderNotReady, Message: skip})
+				model.Skips = append(model.Skips, resolver.Skip{ModelRef: model.ModelRef, ProviderRef: route.Provider, Reason: resolver.SkipProviderCredentialNotReady, Message: skip})
 				message = skip
 				continue
 			}

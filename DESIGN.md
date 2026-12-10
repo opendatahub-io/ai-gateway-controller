@@ -118,10 +118,17 @@ provider is claimed with the `externalProviderFinalizer`
 readiness gate, so ownership does not depend on the tenant becoming steady. It
 then reports `Pending`/`TenantNotReady` while the `MaasTenantConfig` is missing
 or the tenant is not steady, and `Ready`/`Validated` once credentials, transport
-and the tenant resolve. A namespace no tenant claims has no tenant-local
+and the tenant resolve. Credential validation writes a `CredentialResolved`
+condition (`True`/`Validated`, or `False` with reason `SecretNotFound`,
+`KeyMissing`, `KeyEmpty` for the api-key Secret and `CANotReady` for an unusable
+`tls.credentialName`) and, while the credential is unresolved, phase
+`CredentialMissing` instead of `Failed`, so an out-of-order Secret creation reads
+as a recoverable wait; the Secret watch re-reconciles the provider when the
+Secret appears. A namespace no tenant claims has no tenant-local
 transport to wait for; it is served only through Gateway attachments, and the
 provider reports its own configuration: `Ready`/`Validated` when its Secret
-reference is valid, `Failed` otherwise, and nothing while IPP still serves the
+reference is valid, `CredentialMissing` while it is not, `Failed` for other
+failures, and nothing while IPP still serves the
 default tenant (`tenant.LegacyServes`), since that IPP serves the namespace's
 models and reports their providers' status. Such a provider keeps no finalizer,
 since there is no tenant transport to clean up. Once a claim arrives (an
@@ -131,7 +138,9 @@ tenant path and the `Pending` gate above.
 A provider's name also names its transport, so it is checked before anything
 is applied. A name no namespace can use (over 63 characters, or whose hashed
 Service name would contain a dot) is reported `Failed`/`InvalidName`, and its
-models report `ProviderNotReady`. Its own namespace needs the Service
+models report `ProviderNotReady` (models blocked on a provider's unresolved
+credential Secret instead report `ProviderCredentialNotReady` and a
+`ProviderCredentialResolved=False` condition). Its own namespace needs the Service
 `provider-<name>`, so at most 54 characters and no dot: any other provider is
 `Ready` without transport there and serves only other namespaces, and a model
 of its own namespace that references it reports `InvalidProviderRef`.
@@ -634,7 +643,9 @@ omitted or equal namespace stays local and needs no grant.
 - **Credentials.** Inherited auth uses the provider's Secret in the provider
   namespace; a model override uses the Secret in the model namespace, with no
   fallback to a same-named provider-namespace Secret. A provider whose own
-  Secret is not ready skips only the references that inherit it (`ProviderNotReady`);
+  Secret is not ready skips only the references that inherit it
+  (`ProviderCredentialNotReady` on the models it leaves unserved;
+  `ProviderNotReady` for any other provider failure);
   references that override it keep serving. Secrets outside the
   tenant namespace are delivered as credential copies, as for attachments.
   The provider's transport lives in the model namespace, so a grant trusts it:

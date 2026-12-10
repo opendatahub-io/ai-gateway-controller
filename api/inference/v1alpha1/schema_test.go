@@ -78,6 +78,18 @@ func TestInstalledLegacySchemaCompatibility(t *testing.T) {
 			status := expected.Properties["status"]
 			// Keep AGC's pre-existing status attestations as well as the installed legacy fields.
 			status.Properties["observedGeneration"] = apiextensionsv1.JSONSchemaProps{Type: "integer", Format: "int64"}
+			if crd.Spec.Names.Kind == "ExternalProvider" {
+				// The phase enum grows additively: CredentialMissing reports
+				// an unresolved credential Secret (RHAI-49946).
+				phase := status.Properties["phase"]
+				phase.Enum = []apiextensionsv1.JSON{
+					{Raw: []byte(`"Pending"`)},
+					{Raw: []byte(`"Ready"`)},
+					{Raw: []byte(`"CredentialMissing"`)},
+					{Raw: []byte(`"Failed"`)},
+				}
+				status.Properties["phase"] = phase
+			}
 			if crd.Spec.Names.Kind == "ExternalModel" {
 				status.Properties["overlayDigest"] = apiextensionsv1.JSONSchemaProps{Type: "string"}
 				status.Properties["overlayGeneration"] = apiextensionsv1.JSONSchemaProps{Type: "integer", Format: "int64"}

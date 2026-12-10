@@ -58,6 +58,11 @@ const (
 	// not Ready. Blocking gate ported from IPP: a ref may not route to a
 	// provider whose networking (Service/SE/DR) is not confirmed.
 	SkipProviderNotReady SkipReason = "ProviderNotReady"
+	// SkipProviderCredentialNotReady: the provider's status.phase is
+	// CredentialMissing — its credential Secret is missing or structurally
+	// invalid. A distinct reason so a model reports the upstream credential
+	// dependency rather than a generic provider failure (RHAI-49946).
+	SkipProviderCredentialNotReady SkipReason = "ProviderCredentialNotReady"
 	// SkipWeightDisabled: weight <= 0 disables the ref (IPP semantics:
 	// weight 0 means "no traffic", default 1 when unset).
 	SkipWeightDisabled SkipReason = "WeightDisabled"
@@ -76,6 +81,10 @@ const (
 
 // PhaseReady mirrors the CRD enum (status.phase == "Ready").
 const PhaseReady = "Ready"
+
+// PhaseCredentialMissing mirrors the CRD enum value of the same name: the
+// provider's credential Secret is missing or structurally invalid.
+const PhaseCredentialMissing = "CredentialMissing" //nolint:gosec // phase name, not a credential
 
 // Skip records one excluded ref and why.
 type Skip struct {
@@ -504,7 +513,12 @@ func resolve(models []*v1alpha1.ExternalModel, providers []*v1alpha1.ExternalPro
 					// The provider's own reason, so the model status explains it.
 					message += ": " + ready.Message
 				}
-				mr.Skips = append(mr.Skips, newSkip(base, SkipProviderNotReady, message))
+				reason := SkipProviderNotReady
+				if prov.Status.Phase == PhaseCredentialMissing {
+					// The provider's credential Secret is unresolved: say so.
+					reason = SkipProviderCredentialNotReady
+				}
+				mr.Skips = append(mr.Skips, newSkip(base, reason, message))
 				continue
 			}
 
