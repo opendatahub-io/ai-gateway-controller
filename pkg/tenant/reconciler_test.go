@@ -47,6 +47,7 @@ import (
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/envelope"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/render"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/resolver"
+	praxisv1alpha1 "github.com/praxis-proxy/gateway-controller/api/praxis/v1alpha1"
 )
 
 // manifestPath points at the controller-owned composition of the pinned
@@ -66,6 +67,7 @@ func mtcSchemeForTests() *runtime.Scheme {
 	_ = corev1.AddToScheme(scheme)
 	_ = v1alpha1.AddToScheme(scheme)
 	_ = aigatewayv1alpha1.AddToScheme(scheme)
+	_ = praxisv1alpha1.AddToScheme(scheme)
 	scheme.AddKnownTypeWithName(MaasTenantConfigGVK, &unstructured.Unstructured{})
 	scheme.AddKnownTypeWithName(MaasTenantConfigGVK.GroupVersion().WithKind("MaasTenantConfigList"), &unstructured.UnstructuredList{})
 	scheme.AddKnownTypeWithName(AITenantGVK, &unstructured.Unstructured{})
@@ -617,10 +619,17 @@ func TestReconcileAddsFinalizerAndRequeuesWhenGatewayRefMissing(t *testing.T) {
 	}
 	patched, mtcPatches, deleted := rec.snapshot()
 	if len(patched) != 0 || len(deleted) != 0 {
-		t.Fatalf("expected no resource applies/deletes before gatewayRef, got patched=%v deleted=%v", patched, deleted)
+		t.Fatalf("expected no praxis-extproc SSA applies/deletes before gatewayRef, got patched=%v deleted=%v", patched, deleted)
 	}
 	if mtcPatches != 1 {
 		t.Fatalf("mtcPatches = %d, want 1 (adding the cleanup finalizer)", mtcPatches)
+	}
+	var proxy praxisv1alpha1.Proxy
+	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "ai-tenant-redteam", Name: TenantPraxisProxyName("redteam")}, &proxy); err != nil {
+		t.Fatalf("expected tenant praxis Proxy before gatewayRef: %v", err)
+	}
+	if proxy.Labels[LabelManagedBy] != ManagedByAIGatewayController {
+		t.Fatalf("proxy managed-by = %q, want %q", proxy.Labels[LabelManagedBy], ManagedByAIGatewayController)
 	}
 
 	var got unstructured.Unstructured
