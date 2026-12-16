@@ -150,6 +150,7 @@ func TestManagerReadsConfigMapsFromTheAPIServer(t *testing.T) {
 	options.Client.Cache.Reader = unusableCache{}
 	mapper := meta.NewDefaultRESTMapper(nil)
 	mapper.Add(corev1.SchemeGroupVersion.WithKind("ConfigMap"), meta.RESTScopeNamespace)
+	mapper.Add(corev1.SchemeGroupVersion.WithKind("Pod"), meta.RESTScopeNamespace)
 	c, err := client.New(&rest.Config{Host: server.URL}, client.Options{Scheme: options.Scheme, Mapper: mapper, Cache: options.Client.Cache})
 	if err != nil {
 		t.Fatal(err)
@@ -163,9 +164,10 @@ func TestManagerReadsConfigMapsFromTheAPIServer(t *testing.T) {
 			t.Errorf("get %T: %v", configMap, err)
 		}
 	}
-	// Other kinds are still read from the cache.
-	if err := c.Get(t.Context(), client.ObjectKey{Namespace: "tenant", Name: "svc"}, &corev1.Service{}); !errors.Is(err, errReadFromCache) {
-		t.Errorf("get Service: %v, want a cached read", err)
+	// Kinds not in DisableFor (e.g. Pod) are still read from the cache.
+	// Service/Secret/SA/Deployment are DisableFor for embedded praxis core.
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: "tenant", Name: "pod"}, &corev1.Pod{}); !errors.Is(err, errReadFromCache) {
+		t.Errorf("get Pod: %v, want a cached read", err)
 	}
 }
 

@@ -85,8 +85,11 @@ test-envtest: $(SETUP_ENVTEST) ##	run controller scenarios against a local API s
 tidy: ##	go mod tidy
 	go mod tidy
 
+# Praxis core module path used when regenerating CRDs/RBAC from imported markers.
+PRAXIS_CORE_MODULE ?= github.com/praxis-proxy/gateway-controller
+
 .PHONY: manifests
-manifests: $(CONTROLLER_GEN) ##	generate CRDs and deepcopy implementations
+manifests: $(CONTROLLER_GEN) ##	generate CRDs, deepcopy, and praxis-core RBAC
 	$(CONTROLLER_GEN) object paths=./api/...
 	# Routed by API group: this controller's own group ships in the self bundle
 	# it installs; the shared inference group is installed by maas-controller.
@@ -94,6 +97,14 @@ manifests: $(CONTROLLER_GEN) ##	generate CRDs and deepcopy implementations
 		output:crd:artifacts:config=config/self/crd/bases
 	$(CONTROLLER_GEN) crd paths=./api/inference/... \
 		output:crd:artifacts:config=config/crd/bases
+	# Praxis core CRDs + separate ClusterRole from imported markers so go.mod
+	# pins code and manifests together (see docs/praxis-core-embed.md).
+	$(CONTROLLER_GEN) crd \
+		paths=$(PRAXIS_CORE_MODULE)/api/praxis/... \
+		output:crd:artifacts:config=config/self/crd/bases
+	$(CONTROLLER_GEN) rbac:roleName=ai-gateway-controller-praxis-core-role \
+		paths=$(PRAXIS_CORE_MODULE)/pkg/controller/praxis/... \
+		output:rbac:artifacts:config=config/self/rbac/praxis-core
 
 .PHONY: vet
 vet: ##	go vet ./...
