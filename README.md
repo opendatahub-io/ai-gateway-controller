@@ -6,6 +6,9 @@ Installs the `praxis-extproc` dataplane manifests. Deployed by
 See [DESIGN.md](./DESIGN.md) for scope, architecture rationale, and what is
 explicitly deferred. Read `DESIGN.md` before adding code.
 
+Embedding the Praxis core (`Proxy` / `Policy` reconcilers) inside this
+manager is documented in [docs/praxis-core-embed.md](./docs/praxis-core-embed.md).
+
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for the PR process, CI checks, and
 development setup.
 
