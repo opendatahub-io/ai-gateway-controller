@@ -10,9 +10,6 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
   fixtures:
     # Positive/negative controls for the custom CEL checks in
@@ -118,12 +115,7 @@ jobs:
           }
           make "lint-manifests/$LINT_PROFILE"
       - name: Upload kube-linter SARIF
-        # Fork pull requests run with a read-only GITHUB_TOKEN, so the
-        # upload would fail with a 403 after a green lint. The lint
-        # status still reports; only Code Scanning misses the fork's
-        # results.
-        if: ${{ !cancelled() && steps.lint.outputs.sarif-ready == 'true'
-          && (github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork) }}
+        if: ${{ !cancelled() && steps.lint.outputs.sarif-ready == 'true' }}
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: ${{ runner.temp }}/kube-linter
