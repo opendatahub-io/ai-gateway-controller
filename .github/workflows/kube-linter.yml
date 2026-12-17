@@ -14,6 +14,23 @@ permissions:
   contents: read
 
 jobs:
+  fixtures:
+    # Positive/negative controls for the custom CEL checks in
+    # .kube-linter.yaml. Without them, an edit that silences a custom check
+    # (an expression that always returns "") keeps every profile green.
+    name: kube-linter fixtures
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Run custom-check fixtures
+        run: make lint-kube-linter-fixtures
   profiles:
     # Discover the lint profiles from the registry so the workflow cannot
     # drift from it: a profile added to the registry is linted by CI
@@ -27,8 +44,7 @@ jobs:
     outputs:
       matrix: ${{ steps.profiles.outputs.matrix }}
     steps:
-      # actions/checkout v7.0.1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Discover lint profiles
@@ -66,21 +82,19 @@ jobs:
       # override in the profile registry — so CI and local runs agree.
       KUBE_LINTER_FAIL_ON_FINDINGS: 'true'
     steps:
-      # actions/checkout v7.0.1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # actions/setup-go v6.0.0. A Go repository lints with the
-      # toolchain its own go.mod declares; a repository without one uses
-      # the specialized fallback version. setup-go exports
-      # GOTOOLCHAIN=local (v6.0.0) — the engine pins GOTOOLCHAIN=auto
-      # on its own go run invocations, so a pinned module can still
-      # switch to the toolchain it requires.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+      # A Go repository lints with the toolchain its own go.mod declares; a
+      # repository without one uses the specialized fallback version.
+      # setup-go exports GOTOOLCHAIN=local (v7.1.0) — the engine pins
+      # GOTOOLCHAIN=auto on its own go run invocations, so a pinned module
+      # can still switch to the toolchain it requires.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: hashFiles('go.mod') != ''
         with:
           go-version-file: go.mod
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: hashFiles('go.mod') == ''
         with:
           go-version: '1.24.6'

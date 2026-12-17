@@ -61,13 +61,13 @@ annotations with rationale and re-arm notes:
 
 | Profile / object | Check | Why |
 | --- | --- | --- |
-| `ClusterRoleBinding/ai-gateway-controller-rolebinding` | `access-to-create-pods`, `access-to-secrets` | Expected: per-tenant ExtProc Deployments and `agc-cred-*` Secret copies |
+| `ClusterRoleBinding/ai-gateway-controller-rolebinding` | `access-to-create-pods`, `access-to-secrets` | Expected ExtProc Creates; cluster-wide Secret verbs (agc-cred-* limit is controller-only, not RBAC) |
 | `Deployment/ai-gateway-controller` | `mutable-tag` | `params.env` `:odh-stable` placeholder; digest pin via AIGO/params (follow-up) |
-| ExtProc Deployments (`payload-processing`, `payload-pre-processing`) in `external-model` ODH overlay (JSON6902 patches) | `use-namespace`, `mutable-tag` | Runtime PostRender/Rename; vendored `:dev` until vendor-pin follow-up |
+| ExtProc Deployments (`payload-processing`, `payload-pre-processing`) in `external-model` ODH overlay (JSON6902 patches) | `use-namespace`, `mutable-tag` | Runtime PostRender/Rename; vendored mutable ExtProc image tag until vendor-pin follow-up |
 | ExtProc Services (`payload-processing`, `payload-pre-processing`, `payload-processing-metrics`) in `external-model` ODH overlay | `use-namespace` | Runtime PostRender/Rename; Services have no image tag |
-| `ClusterRoleBinding/payload-processing-metrics-auth` | `sa-subject-exists` | Runtime Rename of ExtProc SA; overlay placeholder `openshift-ingress` |
-| `ClusterRoleBinding/payload-processing-metrics-reader` | `sa-subject-exists` | Platform SA `prometheus-k8s` / `redhat-ods-monitoring` |
-| consumer-portal Deployment | `use-namespace`, `mutable-tag`, `read-secret-from-env-var` | Render `SetNamespace` / image token; oauth2-proxy env secret contract |
+| `ClusterRoleBinding/payload-processing-metrics-auth` | `sa-subject-exists` | Runtime Rename of ExtProc SA; overlay SA subject uses gateway-namespace placeholder |
+| `ClusterRoleBinding/payload-processing-metrics-reader` | `sa-subject-exists` | RHOAI-only default monitoring SA (not in corpus); ODH uses a different monitoring subject |
+| consumer-portal Deployment | `use-namespace`, `mutable-tag`, `read-secret-from-env-var` | Render `SetNamespace` / auth-proxy image token; oauth2-proxy env secret contract |
 | consumer-portal Service | `use-namespace` | Render `SetNamespace`; Service has no image tag or secret env |
 
 ExtProc suppressions live as patches under
@@ -97,9 +97,10 @@ Follow-ups (not blocking this onboarding):
 
 `.github/workflows/kube-linter.yml` discovers profiles from
 `make print-lint-profiles` and runs `make lint-manifests/<profile>` with
-fail-closed findings. Required branch-protection entries are the matrix job
-names `kube-linter (<profile>)` for each profile above (or a future aggregate
-summary job).
+fail-closed findings, plus a separate `kube-linter fixtures` job for custom
+CEL checks. Required branch-protection entries are `kube-linter fixtures` and
+the matrix job names `kube-linter (<profile>)` for each profile above (or a
+future aggregate summary job).
 
 ## Fixture evidence
 
@@ -107,12 +108,14 @@ Recorded against `.kube-linter.yaml` with kube-linter `v0.8.3`:
 
 ```text
 PASS mutable-tag :dev fires: 1 finding(s) for mutable-tag
+PASS mutable-tag :odh-stable fires: 1 finding(s) for mutable-tag
 PASS mutable-tag digest silent: mutable-tag silent
 PASS no-system-group-binding fires: 1 finding(s) for no-system-group-binding
 PASS no-system-group-binding silent: no-system-group-binding silent
 PASS sa-subject-namespace fires: 1 finding(s) for sa-subject-namespace
 PASS sa-subject-namespace silent: sa-subject-namespace silent
 PASS sa-subject-exists cross-ns fires: 1 finding(s) for sa-subject-exists
+PASS sa-subject-exists CRB wrong-ns fires: 1 finding(s) for sa-subject-exists
 PASS sa-subject-exists empty corpus fires: 1 finding(s) for sa-subject-exists
 PASS sa-subject-exists same/explicit-ns silent: sa-subject-exists silent
 PASS sa-subject-exists both-ns-absent silent: sa-subject-exists silent

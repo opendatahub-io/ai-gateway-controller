@@ -20,7 +20,7 @@ patches:
         value: "namespace omitted by design; tenant PostRender/Rename sets gateway namespace at apply"
       - op: add
         path: /metadata/annotations/ignore-check.kube-linter.io~1mutable-tag
-        value: "vendored praxis-extproc:dev placeholder; runtime --image / RELATED_IMAGE override (vendor-pin follow-up)"
+        value: "vendored mutable ExtProc image tag in overlay; runtime --image / RELATED_IMAGE override (vendor-pin follow-up)"
   - target:
       kind: Deployment
       name: payload-pre-processing
@@ -30,7 +30,7 @@ patches:
         value: "namespace omitted by design; tenant PostRender/Rename sets gateway namespace at apply"
       - op: add
         path: /metadata/annotations/ignore-check.kube-linter.io~1mutable-tag
-        value: "vendored praxis-extproc:dev placeholder; runtime --image / RELATED_IMAGE override (vendor-pin follow-up)"
+        value: "vendored mutable ExtProc image tag in overlay; runtime --image / RELATED_IMAGE override (vendor-pin follow-up)"
   - target:
       kind: Service
       name: payload-processing
@@ -45,30 +45,38 @@ patches:
       - op: add
         path: /metadata/annotations/ignore-check.kube-linter.io~1use-namespace
         value: "namespace omitted by design; tenant PostRender/Rename sets gateway namespace at apply"
+  # Strategic-merge for these three: JSON6902 op:add on /metadata/annotations
+  # replaces the whole map and would drop annotations a praxis-extproc bump adds.
   - target:
       kind: Service
       name: payload-processing-metrics
     patch: |-
-      - op: add
-        path: /metadata/annotations
-        value:
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: payload-processing-metrics
+        annotations:
           ignore-check.kube-linter.io/use-namespace: "namespace omitted by design; tenant PostRender/Rename sets gateway namespace at apply"
   - target:
       kind: ClusterRoleBinding
       name: payload-processing-metrics-auth
     patch: |-
-      - op: add
-        path: /metadata/annotations
-        value:
-          ignore-check.kube-linter.io/sa-subject-exists: "runtime Rename rewrites subject to tenant ExtProc SA; placeholder openshift-ingress in overlay"
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata:
+        name: payload-processing-metrics-auth
+        annotations:
+          ignore-check.kube-linter.io/sa-subject-exists: "runtime Rename rewrites subject to tenant ExtProc SA; overlay SA subject uses gateway-namespace placeholder"
   - target:
       kind: ClusterRoleBinding
       name: payload-processing-metrics-reader
     patch: |-
-      - op: add
-        path: /metadata/annotations
-        value:
-          ignore-check.kube-linter.io/sa-subject-exists: "platform SA prometheus-k8s/redhat-ods-monitoring; not created by this corpus"
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata:
+        name: payload-processing-metrics-reader
+        annotations:
+          ignore-check.kube-linter.io/sa-subject-exists: "RHOAI-only default monitoring SA (not in corpus); ODH uses a different monitoring subject"
 
 # The shared filter's response mode is selected by the tenant reconciler from
 # MaasTenantConfig.spec.apiTranslation.enabled. Keep the rendered default

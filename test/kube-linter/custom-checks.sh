@@ -72,12 +72,14 @@ assert() { # label check-name expected-count fixture
 }
 
 assert 'mutable-tag :dev fires' mutable-tag 1 "$fixtures/mutable-tag-positive.yaml"
+assert 'mutable-tag :odh-stable fires' mutable-tag 1 "$fixtures/mutable-tag-odh-stable-positive.yaml"
 assert 'mutable-tag digest silent' mutable-tag 0 "$fixtures/mutable-tag-negative.yaml"
 assert 'no-system-group-binding fires' no-system-group-binding 1 "$fixtures/no-system-group-binding-positive.yaml"
 assert 'no-system-group-binding silent' no-system-group-binding 0 "$fixtures/no-system-group-binding-negative.yaml"
 assert 'sa-subject-namespace fires' sa-subject-namespace 1 "$fixtures/sa-subject-namespace-positive.yaml"
 assert 'sa-subject-namespace silent' sa-subject-namespace 0 "$fixtures/sa-subject-namespace-negative.yaml"
 assert 'sa-subject-exists cross-ns fires' sa-subject-exists 1 "$fixtures/sa-subject-exists-positive.yaml"
+assert 'sa-subject-exists CRB wrong-ns fires' sa-subject-exists 1 "$fixtures/sa-subject-exists-clusterrolebinding-positive.yaml"
 assert 'sa-subject-exists empty corpus fires' sa-subject-exists 1 "$fixtures/sa-subject-exists-empty-corpus-positive.yaml"
 assert 'sa-subject-exists same/explicit-ns silent' sa-subject-exists 0 "$fixtures/sa-subject-exists-negative.yaml"
 assert 'sa-subject-exists both-ns-absent silent' sa-subject-exists 0 "$fixtures/sa-subject-exists-both-ns-absent-negative.yaml"
