@@ -8,6 +8,59 @@ resources:
   - ../../../praxis-extproc/overlays/odh
   - external-model-envoy-filter.yaml
 
-# The shared filter's response mode is selected by the tenant reconciler from
-# MaasTenantConfig.spec.apiTranslation.enabled. Keep the rendered default
-# BUFFERED so tenants without translation permission retain the existing mode.
+# The tenant reconciler overwrites the shared ipp filter's response modes per
+# tenant (constrainExtProcResponseBodyMode in pkg/tenant), so the vendored
+# values only apply to an unreconciled render.
+
+patches:
+  # The vendored filter disables ext_proc on maas-api rules 0-3 only. Rules 4
+  # (/maas-api/health) and 5 (/v1/me) of maas-api's HTTPRoute
+  # (models-as-a-service deployment/base/maas-api/networking/httproute.yaml)
+  # need the same, or the health check runs through Praxis. Drop this once
+  # the pinned praxis-extproc overlay covers them.
+  - target:
+      group: networking.istio.io
+      version: v1alpha3
+      kind: EnvoyFilter
+      name: payload-processing
+    patch: |-
+      - op: add
+        path: /spec/configPatches/-
+        value:
+          applyTo: HTTP_ROUTE
+          match:
+            context: GATEWAY
+            routeConfiguration:
+              vhost:
+                route:
+                  name: "PLACEHOLDER.maas-api-route.4"
+          patch:
+            operation: MERGE
+            value:
+              typed_per_filter_config:
+                envoy.filters.http.ext_proc.ipp-pre:
+                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+                  disabled: true
+                envoy.filters.http.ext_proc.ipp:
+                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+                  disabled: true
+      - op: add
+        path: /spec/configPatches/-
+        value:
+          applyTo: HTTP_ROUTE
+          match:
+            context: GATEWAY
+            routeConfiguration:
+              vhost:
+                route:
+                  name: "PLACEHOLDER.maas-api-route.5"
+          patch:
+            operation: MERGE
+            value:
+              typed_per_filter_config:
+                envoy.filters.http.ext_proc.ipp-pre:
+                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+                  disabled: true
+                envoy.filters.http.ext_proc.ipp:
+                  "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+                  disabled: true

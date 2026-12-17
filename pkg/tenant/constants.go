@@ -205,18 +205,37 @@ const (
 	MaxExtProcMaxBodyBytes int64 = 33554432
 
 	// AnnotationExtProcResponseBodyMode overrides the shared post-auth ExtProc
-	// (ipp) Envoy response_body_mode for this tenant. Allowed values:
-	// STREAMED, NONE, BUFFERED. Default (absent/invalid) is
-	// DefaultExtProcResponseBodyMode. Annotation rather than CRD field: same
-	// experimental-* rationale as AnnotationExtProcMaxRequests.
+	// (ipp) Envoy response body mode for this tenant. Allowed values: NONE,
+	// BUFFERED, STREAMED. The controller renders the response header and
+	// trailer modes with it: NONE turns response processing off (header SKIP),
+	// the others send headers. Output-phase guardrail checks force BUFFERED,
+	// and NONE becomes BUFFERED with API translation.
+	//
+	// Absent or invalid, the controller picks NONE, or BUFFERED when API
+	// translation is on or the plugins ConfigMap is released with
+	// opendatahub.io/managed=false. It never picks STREAMED: on Envoy 1.36
+	// (OCP 4.22) a STREAMED ipp next to the EPP's full-duplex ext_proc returns
+	// empty or truncated responses (envoy#47449).
+	//
+	// Trade-offs:
+	//   - NONE drops the response X-Request-ID echoed by Praxis's request_id
+	//     filter and any Praxis response filter.
+	//   - BUFFERED holds SSE until the stream ends, and fails responses larger
+	//     than AnnotationExtProcMaxBodyBytes.
+	//   - Praxis's guardrail mode_override can still switch BUFFERED requests
+	//     that no Output check selects to STREAMED.
+	//
+	// After every apply the controller reports the mode as a Normal Event on
+	// the MaasTenantConfig, with a reason naming the rule that picked it:
+	// IPPResponseOff, IPPResponseBufferedForAPITranslation,
+	// IPPResponseBufferedForReleasedPlugins, IPPResponseBufferedForOutputChecks
+	// or IPPResponseModeFromAnnotation. A Warning precedes it when this
+	// annotation is invalid (IPPResponseModeInvalid) or overridden
+	// (IPPResponseModeOverridden).
+	//
+	// Annotation rather than CRD field: same experimental-* rationale as
+	// AnnotationExtProcMaxRequests.
 	AnnotationExtProcResponseBodyMode = "maas.opendatahub.io/experimental-extproc-response-body-mode"
-
-	// DefaultExtProcResponseBodyMode is the shared ipp response_body_mode when
-	// AnnotationExtProcResponseBodyMode is absent. STREAMED keeps SSE
-	// progressive for clients while still delivering body chunks to response-
-	// path plugins (e.g. external metering). BUFFERED defeats SSE; NONE skips
-	// ExtProc response bodies and breaks those plugins.
-	DefaultExtProcResponseBodyMode = "STREAMED"
 
 	// LabelManagedByAITenant and LabelTenantName mirror maas-controller's
 	// tenantreconcile.LabelManagedByAITenant / LabelTenantName, set by

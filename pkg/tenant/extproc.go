@@ -52,8 +52,9 @@ const extprocConfigHashAnnotation = "ai-gateway-controller.opendatahub.io/extpro
 // authoritative MaasTenantConfig permission. The translation filters are
 // restricted to Anthropic Messages requests and do not change the dedicated
 // ExternalModel processor. maxBodyBytes bounds stream_usage_inject buffering
-// (and related translation filters when enabled). responseBodyMode sets the
-// shared ipp Envoy response_body_mode (see resolveExtProcResponseBodyMode).
+// (and related translation filters when enabled). responseBodyMode selects
+// the shared ipp response processing mode (see
+// constrainExtProcResponseBodyMode).
 func configureSharedExtProc(resources []unstructured.Unstructured, tenantID, gatewayNamespace string, apiTranslation bool, maxBodyBytes int64, responseBodyMode string) error {
 	wantCM := PayloadProcessingPluginsConfigMapForTenant(tenantID)
 	wantDeploy := PayloadProcessingDeploymentName(tenantID)
@@ -96,15 +97,17 @@ func configureSharedExtProc(resources []unstructured.Unstructured, tenantID, gat
 	return nil
 }
 
-// configureSharedExtProcResponseMode sets the shared ipp response_body_mode.
-// The shared inference HTTPRoutes are not owned here and do not have a stable
-// controller-provided route identity, so a route-level override cannot be
-// safely attached by this reconciler. responseBodyMode comes from
-// resolveExtProcResponseBodyMode (default STREAMED).
+// configureSharedExtProcResponseMode sets the response header, body and
+// trailer modes of the shared ipp filter for responseBodyMode, which comes
+// from constrainExtProcResponseBodyMode. All three are set so the result does
+// not depend on the vendored filter's values. The shared inference HTTPRoutes
+// are not owned here and do not have a stable controller-provided route
+// identity, so a route-level override cannot be safely attached by this
+// reconciler.
 func configureSharedExtProcResponseMode(resources []unstructured.Unstructured, tenantID, responseBodyMode string, apiTranslation bool) error {
-	want := responseBodyMode
-	if want == "" {
-		want = DefaultExtProcResponseBodyMode
+	responseModes, ok := sharedIPPResponseProcessingMode(responseBodyMode)
+	if !ok {
+		return fmt.Errorf("unsupported shared ipp response body mode %q", responseBodyMode)
 	}
 	var routeCacheAction string
 	if apiTranslation {
@@ -139,8 +142,10 @@ func configureSharedExtProcResponseMode(resources []unstructured.Unstructured, t
 			if !found || name != "envoy.filters.http.ext_proc.ipp" {
 				continue
 			}
-			if err := unstructured.SetNestedField(patch, want, "patch", "value", "typed_config", "processing_mode", "response_body_mode"); err != nil {
-				return fmt.Errorf("set shared ipp response_body_mode in patch %d: %w", patchIndex, err)
+			for field, mode := range responseModes {
+				if err := unstructured.SetNestedField(patch, mode, "patch", "value", "typed_config", "processing_mode", field); err != nil {
+					return fmt.Errorf("set shared ipp %s in patch %d: %w", field, patchIndex, err)
+				}
 			}
 			if routeCacheAction != "" {
 				if err := unstructured.SetNestedField(patch, routeCacheAction, "patch", "value", "typed_config", "route_cache_action"); err != nil {
@@ -170,13 +175,13 @@ func configureSharedExtProcResponseMode(resources []unstructured.Unstructured, t
 // filters; the injection runs first and does not touch the
 // Messages requests they translate.
 // This runtime render owns the effective static chain because it
-// replaces the vendored ConfigMap value during reconciliation. The shared
-// ipp response mode defaults to STREAMED so SSE reaches clients
-// progressively while response-path plugins (metering, Messages SSE
-// translation) still see body chunks. Retaining the route cache stays scoped
-// to translation-enabled tenants because only that shared path rewrites
-// Messages requests. The separate ipp-pre mode and ExternalModel processor
-// are unchanged.
+// replaces the vendored ConfigMap value during reconciliation. Without
+// translation the chain has no response body filter, and the request_id
+// filter only echoes a response header, so the shared ipp response mode can
+// be off (see constrainExtProcResponseBodyMode). Retaining the route cache
+// stays scoped to translation-enabled tenants because only that shared path
+// rewrites Messages requests. The separate ipp-pre mode and ExternalModel
+// processor are unchanged.
 //
 // apiTranslation enables the Anthropic Messages translation filters.
 // maxBodyBytes bounds stream_usage_inject (and related translation buffers).
