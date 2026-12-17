@@ -518,9 +518,12 @@ compatibility one-pager; this records how it is implemented.
   condition at the model generation with the attachment's own reason (the
   Gateway's reason for an unaccepted route, the winning model for
   `ModelNameConflict`), and `httpRouteRef` only while it is Ready. The
-  top-level status is written in the same update: Ready requires every
-  attachment, otherwise it reports the first failing one in `gatewayRefs`
-  order. `httpRouteName` names a single attachment's route, is empty for
+  model's own reconcile writes the top-level status in the same update, with its
+  conditions at the same generation: Ready requires every attachment, otherwise
+  it reports the first failing one in `gatewayRefs` order. The reconcile of
+  another model in the namespace can report this one's rejection first; it
+  writes only the top-level status.
+  `httpRouteName` names a single attachment's route, is empty for
   several, and is cleared while an extra attachment is not Ready; a home route
   keeps its existing behavior. A `Failed` model also drops a route name another
   writer recorded, such as a removed IPP route, and a home route that no
