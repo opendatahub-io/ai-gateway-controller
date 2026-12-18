@@ -1,0 +1,8 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Separate from config/self/rbac/clusterrole.yaml so hand-written AGC rules
+# stay distinct from generated praxis-core markers.
+resources:
+  - role.yaml
+  - clusterrole_binding.yaml

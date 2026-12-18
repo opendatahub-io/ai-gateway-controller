@@ -27,6 +27,9 @@ import (
 	"strconv"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -42,6 +45,7 @@ import (
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/controller"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/guardrail"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/tenant"
+	praxiscore "github.com/praxis-proxy/gateway-controller/pkg/controller/praxis"
 )
 
 const (
@@ -161,6 +165,10 @@ func main() {
 		setupLog.Error(err, "unable to register AI gateway API scheme")
 		os.Exit(1)
 	}
+	if err := praxiscore.AddToScheme(clientgoscheme.Scheme); err != nil {
+		setupLog.Error(err, "unable to register praxis core API scheme")
+		os.Exit(1)
+	}
 
 	if image == "" {
 		setupLog.Error(errors.New("missing required flag"), "--image must be non-empty")
@@ -168,9 +176,22 @@ func main() {
 	}
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Scheme:                 clientgoscheme.Scheme,
-		Client:                 client.Options{Cache: &client.CacheOptions{Unstructured: true}},
-		Cache:                  cache.Options{ByObject: consumerportal.CacheByObject()},
+		Scheme: clientgoscheme.Scheme,
+		// Unstructured: true keeps existing AIGC readers working. DisableFor
+		// matches praxis ClientOptions for owned children and referenced
+		// Secret/SA: Ready/ownership Gets must not trust a possibly scoped
+		// informer (see managerCacheByObject).
+		Client: client.Options{Cache: &client.CacheOptions{
+			Unstructured: true,
+			DisableFor: []client.Object{
+				&corev1.Secret{},
+				&corev1.ServiceAccount{},
+				&corev1.ConfigMap{},
+				&appsv1.Deployment{},
+				&corev1.Service{},
+			},
+		}},
+		Cache:                  cache.Options{ByObject: managerCacheByObject()},
 		Metrics:                buildMetricsServerOptions(metricsAddr, metricsSecure),
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
@@ -251,11 +272,47 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Praxis core (Proxy + Policy → ConfigMap/Deployment/Service). Contract:
+	// docs/praxis-core-embed.md.
+	if err := praxiscore.AddToManager(mgr, praxiscore.Options{}); err != nil {
+		setupLog.Error(err, "unable to add praxis core controllers")
+		os.Exit(1)
+	}
+
 	setupLog.Info("starting ai-gateway-controller", "manifestPath", manifestPath, "image", image)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// managerCacheByObject merges this controller's cache scopes with the
+// metadata transforms praxis core needs for its cluster-wide Secret and
+// ServiceAccount watches. Deployments are unscoped so that praxis core can
+// watch for them.
+func managerCacheByObject() map[client.Object]cache.ByObject {
+	byObject := make(map[client.Object]cache.ByObject, 4)
+	for obj, cfg := range consumerportal.CacheByObject() {
+		if _, isDeploy := obj.(*appsv1.Deployment); isDeploy {
+			continue
+		}
+		byObject[obj] = cfg
+	}
+	byObject[&corev1.Secret{}] = cache.ByObject{Transform: stripSecretMetadata}
+	byObject[&corev1.ServiceAccount{}] = cache.ByObject{Transform: cache.TransformStripManagedFields()}
+	return byObject
+}
+
+// stripSecretMetadata drops annotations and managedFields from cached Secret
+// metadata. kubectl apply stores base64 data in
+// kubectl.kubernetes.io/last-applied-configuration; keeping annotations on a
+// metadata-only informer would cache private keys. Mirrors gateway-controller
+// pkg/controller/praxis.CacheOptions.
+func stripSecretMetadata(obj any) (any, error) {
+	if accessor, err := apimeta.Accessor(obj); err == nil && accessor.GetAnnotations() != nil {
+		accessor.SetAnnotations(nil)
+	}
+	return cache.TransformStripManagedFields()(obj)
 }
 
 // buildMetricsServerOptions configures the controller-runtime metrics endpoint.

@@ -55,8 +55,10 @@ import (
 // Reconciler primarily watches MaasTenantConfig CRs (owned by
 // maas-controller) — mirroring maas-controller's own TenantReconciler — and,
 // for every tenant that UsesPraxis (default when AnnotationPayloadProcessingType
-// is absent or "praxis"), renders and SSA-applies a per-tenant copy of the
-// vendored praxis-extproc manifests into that tenant's Gateway namespace.
+// is absent or "praxis"), creates a per-tenant praxis.io Proxy in the tenant
+// namespace (static_response until model/route wiring lands), then renders and
+// SSA-applies a per-tenant copy of the vendored praxis-extproc manifests into
+// that tenant's Gateway namespace.
 // Tenants annotated with PayloadProcessingBackendIPP are ignored:
 // maas-controller's own TenantReconciler owns their legacy IPP deployment.
 //
@@ -612,6 +614,10 @@ func (r *Reconciler) preparePraxisOwnerForApply(
 		return nil, "", "", ctrl.Result{}, fmt.Errorf("ensure finalizer: %w", err)
 	}
 
+	if err := r.ensureTenantPraxisProxy(ctx, log, mtc, IdentifierFor(mtc)); err != nil {
+		return nil, "", "", ctrl.Result{}, fmt.Errorf("ensure tenant praxis Proxy: %w", err)
+	}
+
 	if !DeployReady(aitenant) {
 		log.Info("MaasTenantConfig opted into praxis but owning AITenant is not DeployReady yet (missing/Failed/stale Ready stamp); will retry")
 		return nil, "", "", ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
@@ -1104,6 +1110,7 @@ func (r *Reconciler) resolvePraxisRuntimeCandidates(
 
 // deleteStandalonePraxis removes controller-owned standalone Praxis resources
 // left from releases that deployed a tenant-scoped praxis-ai hop.
+// It must not delete the new per-tenant Proxy (tenant-praxis*) for 3.7.
 func (r *Reconciler) deleteStandalonePraxis(ctx context.Context, tenantID, tenantNamespace string) error {
 	for _, t := range []struct {
 		gvk  schema.GroupVersionKind
@@ -1576,6 +1583,10 @@ func (r *Reconciler) omitUnmanagedReleasedPluginConfigMaps(
 // never stopped serving it. Otherwise this tenant never used praxis and there
 // is nothing to do.
 func (r *Reconciler) reconcileNotPraxis(ctx context.Context, log logr.Logger, mtc *unstructured.Unstructured, tenantID string) (ctrl.Result, error) {
+	if err := r.deleteTenantPraxisProxy(ctx, tenantID, mtc.GetNamespace()); err != nil {
+		return ctrl.Result{}, fmt.Errorf("cleanup tenant praxis Proxy: %w", err)
+	}
+
 	if !controllerutil.ContainsFinalizer(mtc, PraxisCleanupFinalizer) {
 		log.V(1).Info("MaasTenantConfig does not use the praxis payload processing backend; nothing to do")
 		return ctrl.Result{}, nil
@@ -1629,6 +1640,10 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, log logr.Logger, mtc *
 		// We never opted this tenant in (or already finished cleanup):
 		// nothing for us to do, and no finalizer of ours blocking deletion.
 		return ctrl.Result{}, nil
+	}
+
+	if err := r.deleteTenantPraxisProxy(ctx, tenantID, mtc.GetNamespace()); err != nil {
+		return ctrl.Result{}, fmt.Errorf("cleanup tenant praxis Proxy: %w", err)
 	}
 
 	if _, _, ok := OwningAITenantRef(mtc); !ok {
