@@ -41,11 +41,11 @@ import (
 type Mode string
 
 const (
-	// ModeOIDC signs portal users in with the default AITenant's external
+	// ModeOIDC signs portal users in with the AITenant's external
 	// OIDC provider (spec.oidc).
 	ModeOIDC Mode = "OIDC"
 	// ModeOpenShift signs portal users in with the cluster's OpenShift OAuth
-	// server. Used when the default AITenant has no spec.oidc.
+	// server. Used when the AITenant has no spec.oidc.
 	ModeOpenShift Mode = "OpenShift"
 
 	// OAuthCredentialsSecretName holds the OpenShift-mode proxy credentials
@@ -62,7 +62,7 @@ const (
 	clusterAuthenticationName = "cluster"
 
 	// ReasonClusterAuthUnsupported is the ConsumerPortalProxyReady reason when
-	// the default AITenant has no spec.oidc and the cluster has no OpenShift
+	// the AITenant has no spec.oidc and the cluster has no OpenShift
 	// OAuth server to fall back to.
 	ReasonClusterAuthUnsupported = "ClusterAuthUnsupported"
 
@@ -91,15 +91,15 @@ var (
 )
 
 // OAuthClientName returns the OpenShift OAuthClient name for an AITenant.
-// It carries the tenant name so portals for more than the default tenant can
-// each get their own client without a rename.
+// It carries the tenant name so every tenant's portal gets its own client
+// without a rename.
 func OAuthClientName(aitenant *unstructured.Unstructured) string {
-	return oauthClientNamePrefix + aitenant.GetName()
+	return portalNamesFor(aitenant.GetName()).OAuthClientName
 }
 
-// DefaultOAuthClientName is the OAuthClient of the default AITenant, the only
-// tenant that serves the portal today. The shipped RBAC scopes the controller's
-// OAuthClient get/patch/update/delete to this name.
+// DefaultOAuthClientName is the default AITenant's OAuthClient. It is the
+// fallback name when a MaasTenantConfig carries no tenant label (see
+// tenantNameOf), so cleanup never silently skips the original client.
 const DefaultOAuthClientName = oauthClientNamePrefix + tenant.DefaultAITenantName
 
 // clusterAuth describes whether the cluster can sign portal users in with
@@ -162,7 +162,7 @@ func portalMode(aitenant *unstructured.Unstructured, auth clusterAuth) (mode Mod
 
 // clusterAuthUnsupportedMessage explains why no portal is served.
 func clusterAuthUnsupportedMessage(auth clusterAuth) string {
-	return fmt.Sprintf("the default AITenant has no spec.oidc and the cluster authentication type is %q, "+
+	return fmt.Sprintf("the AITenant has no spec.oidc and the cluster authentication type is %q, "+
 		"so OpenShift sign-in is not available; set spec.oidc on the AITenant to serve the consumer portal",
 		auth.authType)
 }
@@ -173,10 +173,11 @@ func clusterAuthUnsupportedMessage(auth clusterAuth) string {
 // signs every user out); deleting the Secret rotates both.
 func (r *Reconciler) reconcileOAuthCredentials(ctx context.Context, aitenant *unstructured.Unstructured,
 	infraNamespace, instance, hostname string) (string, error) {
+	names := portalNamesFor(aitenant.GetName())
 	existing := &corev1.Secret{}
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: infraNamespace, Name: OAuthCredentialsSecretName}, existing); err != nil {
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: infraNamespace, Name: names.OAuthCredentialsSecretName}, existing); err != nil {
 		if !apierrors.IsNotFound(err) {
-			return "", fmt.Errorf("get Secret %s/%s: %w", infraNamespace, OAuthCredentialsSecretName, err)
+			return "", fmt.Errorf("get Secret %s/%s: %w", infraNamespace, names.OAuthCredentialsSecretName, err)
 		}
 		existing = nil
 	}
@@ -196,10 +197,10 @@ func (r *Reconciler) reconcileOAuthCredentials(ctx context.Context, aitenant *un
 			return "", fmt.Errorf("generate cookie secret: %w", err)
 		}
 	}
-	clientName := OAuthClientName(aitenant)
+	clientName := names.OAuthClientName
 	// The OAuthClient goes first: if the name belongs to someone else, nothing
 	// is written, not even the Secret.
-	if err := r.ensureOAuthClient(ctx, oauthClient(clientName, string(clientSecret), hostname, instance)); err != nil {
+	if err := r.ensureOAuthClient(ctx, oauthClient(clientName, string(clientSecret), hostname, instance, names)); err != nil {
 		return "", err
 	}
 	data := map[string][]byte{
@@ -207,8 +208,8 @@ func (r *Reconciler) reconcileOAuthCredentials(ctx context.Context, aitenant *un
 		keyClientSecret: clientSecret,
 		keyCookieSecret: cookieSecret,
 	}
-	secret := credentialsSecret(infraNamespace, data)
-	secret.SetName(OAuthCredentialsSecretName)
+	secret := credentialsSecret(infraNamespace, data, names, instance)
+	secret.SetName(names.OAuthCredentialsSecretName)
 	if err := render.Apply(ctx, r.Client, []unstructured.Unstructured{secret}); err != nil {
 		return "", fmt.Errorf("apply OpenShift sign-in credentials: %w", err)
 	}
@@ -257,7 +258,7 @@ func oauthClientConflictMessage(name string) string {
 
 // oauthClient renders the cluster-scoped OpenShift OAuthClient. grantMethod
 // auto skips the consent page, as the RHOAI dashboard's client does.
-func oauthClient(name, secret, hostname, instance string) unstructured.Unstructured {
+func oauthClient(name, secret, hostname, instance string, names portalNames) unstructured.Unstructured {
 	u := unstructured.Unstructured{Object: map[string]any{
 		"apiVersion":   gvkOAuthClient.GroupVersion().String(),
 		"kind":         gvkOAuthClient.Kind,
@@ -268,7 +269,7 @@ func oauthClient(name, secret, hostname, instance string) unstructured.Unstructu
 	u.SetName(name)
 	u.SetLabels(map[string]string{
 		tenant.LabelManagedBy:       tenant.ManagedByAIGatewayController,
-		"app.kubernetes.io/name":    AuthProxyName,
+		"app.kubernetes.io/name":    names.ProxyName,
 		"app.kubernetes.io/part-of": "maas-consumer-portal",
 		LabelPortalInstance:         instance,
 	})
@@ -291,32 +292,23 @@ func randomSecret() ([]byte, error) {
 // fenced on the UID that was read, so a client replaced in between is never
 // deleted.
 func (r *Reconciler) cleanupOpenShiftMode(ctx context.Context, mtc *unstructured.Unstructured, infraNamespace string) error {
-	if err := r.deleteOwnedOAuthClient(ctx, oauthClientNameFor(mtc), mtc.GetNamespace()); err != nil {
+	names := r.portalNamesForMTC(ctx, mtc)
+	if err := r.deleteOwnedOAuthClient(ctx, names.OAuthClientName, mtc.GetNamespace()); err != nil {
 		return err
 	}
 	if infraNamespace == "" {
 		return nil
 	}
-	return r.deleteManagedSecret(ctx, infraNamespace, OAuthCredentialsSecretName)
-}
-
-// oauthClientNameFor returns the OAuthClient name for a MaasTenantConfig's
-// tenant. Without the tenant-name label it falls back to the default tenant's
-// client, the only one served today, so cleanup never silently skips it; the
-// ownership labels still guard the delete.
-func oauthClientNameFor(mtc *unstructured.Unstructured) string {
-	if tenantName := mtc.GetLabels()[tenant.LabelTenantName]; tenantName != "" {
-		return oauthClientNamePrefix + tenantName
-	}
-	return DefaultOAuthClientName
+	return r.deleteManagedSecret(ctx, infraNamespace, names.OAuthCredentialsSecretName, mtc.GetNamespace())
 }
 
 // openShiftSignInDeployed reports whether this instance still has OpenShift
 // sign-in in place: its OAuthClient or its generated credentials Secret.
 func (r *Reconciler) openShiftSignInDeployed(ctx context.Context, mtc *unstructured.Unstructured, infraNamespace string) (bool, error) {
+	names := r.portalNamesForMTC(ctx, mtc)
 	existing := &unstructured.Unstructured{}
 	existing.SetGroupVersionKind(gvkOAuthClient)
-	err := r.APIReader.Get(ctx, client.ObjectKey{Name: oauthClientNameFor(mtc)}, existing)
+	err := r.APIReader.Get(ctx, client.ObjectKey{Name: names.OAuthClientName}, existing)
 	switch {
 	case err == nil:
 		labels := existing.GetLabels()
@@ -330,11 +322,11 @@ func (r *Reconciler) openShiftSignInDeployed(ctx context.Context, mtc *unstructu
 		return false, nil
 	}
 	secret := &corev1.Secret{}
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: infraNamespace, Name: OAuthCredentialsSecretName}, secret); err != nil {
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: infraNamespace, Name: names.OAuthCredentialsSecretName}, secret); err != nil {
 		if apierrors.IsNotFound(err) {
 			return false, nil
 		}
-		return false, fmt.Errorf("get Secret %s/%s: %w", infraNamespace, OAuthCredentialsSecretName, err)
+		return false, fmt.Errorf("get Secret %s/%s: %w", infraNamespace, names.OAuthCredentialsSecretName, err)
 	}
 	return secret.GetLabels()[tenant.LabelManagedBy] == tenant.ManagedByAIGatewayController, nil
 }
@@ -382,9 +374,13 @@ func (r *Reconciler) deleteOwnedOAuthClient(ctx context.Context, name, instance 
 	return nil
 }
 
-// deleteManagedSecret deletes a Secret only when this controller built it; an
-// administrator's hand-made Secret is left alone.
-func (r *Reconciler) deleteManagedSecret(ctx context.Context, namespace, name string) error {
+// deleteManagedSecret deletes a Secret only when this controller built it for
+// this portal instance; an administrator's hand-made Secret (or another
+// instance's) is left alone. Secrets this controller built before the
+// instance label existed (the upgrade window before any reconcile re-applied
+// them) carry the managed-by label but no instance label: they are deleted
+// too, so an immediate post-upgrade teardown cannot leak them.
+func (r *Reconciler) deleteManagedSecret(ctx context.Context, namespace, name, instance string) error {
 	secret := &corev1.Secret{}
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, secret); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -393,6 +389,10 @@ func (r *Reconciler) deleteManagedSecret(ctx context.Context, namespace, name st
 		return fmt.Errorf("get Secret %s/%s: %w", namespace, name, err)
 	}
 	if secret.GetLabels()[tenant.LabelManagedBy] != tenant.ManagedByAIGatewayController {
+		return nil
+	}
+	secretInstance, labeled := secret.GetLabels()[LabelPortalInstance]
+	if labeled && secretInstance != instance {
 		return nil
 	}
 	// Fenced on the UID that was read: a Secret replaced in between (for

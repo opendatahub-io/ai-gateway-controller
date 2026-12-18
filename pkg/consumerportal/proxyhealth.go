@@ -122,11 +122,11 @@ var timestampPattern = regexp.MustCompile(`\[?\d{4}[-/]\d{2}[-/]\d{2}(?:[T ][\d:
 // condition fields. status is a metav1.ConditionStatus string; message is
 // deterministic for a given failure mode so repeated reconciles do not churn
 // the AITenant status.
-func (r *Reconciler) proxyDeploymentHealth(ctx context.Context, namespace string) (status, reason, message string, err error) {
+func (r *Reconciler) proxyDeploymentHealth(ctx context.Context, namespace string, names portalNames, instance string) (status, reason, message string, err error) {
 	// List the pods first: they are the authority on what is actually
 	// running, and reading the Deployment after them means its conditions
 	// cannot be older than the pod state they are weighed against.
-	pods, podErr := r.listProxyPods(ctx, namespace)
+	pods, podErr := r.listProxyPods(ctx, namespace, names, instance)
 	if podErr != nil {
 		// Without the pods the assessment cannot distinguish a stalled
 		// rollout (old replica Available, replacement crash-looping) from a
@@ -144,11 +144,11 @@ func (r *Reconciler) proxyDeploymentHealth(ctx context.Context, namespace string
 	// report a just-rolled proxy as missing. The extra API-server read on
 	// each resync is the price of an accurate first report; the Deployment
 	// watch keeps later reports timely.
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: AuthProxyName}, deployment); err != nil {
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: names.ProxyName}, deployment); err != nil {
 		if apierrors.IsNotFound(err) {
 			return "False", "NotDeployed", "consumer portal auth proxy Deployment was not found", nil
 		}
-		return "", "", "", fmt.Errorf("get Deployment %s/%s: %w", namespace, AuthProxyName, err)
+		return "", "", "", fmt.Errorf("get Deployment %s/%s: %w", namespace, names.ProxyName, err)
 	}
 
 	reason, detail := proxyPodsFailure(pods)
@@ -213,12 +213,17 @@ func (r *Reconciler) proxyDeploymentHealth(ctx context.Context, namespace string
 	return "False", reason, proxyUnavailableMessage, nil
 }
 
-// listProxyPods lists the auth proxy pods by their conventional label.
-func (r *Reconciler) listProxyPods(ctx context.Context, namespace string) ([]*corev1.Pod, error) {
+// listProxyPods lists the auth proxy pods of one portal instance: the
+// per-tenant name label plus the instance label, so two tenants sharing an
+// infrastructure namespace can never weigh each other's pods.
+func (r *Reconciler) listProxyPods(ctx context.Context, namespace string, names portalNames, instance string) ([]*corev1.Pod, error) {
 	podList := &corev1.PodList{}
 	if err := r.APIReader.List(ctx, podList,
 		client.InNamespace(namespace),
-		client.MatchingLabels{"app.kubernetes.io/name": AuthProxyName},
+		client.MatchingLabels{
+			"app.kubernetes.io/name": names.ProxyName,
+			LabelPortalInstance:      instance,
+		},
 	); err != nil {
 		return nil, err
 	}
@@ -383,9 +388,10 @@ func detailIsClean(detail string) bool {
 
 // reconcileProxyCondition assesses the proxy and upserts the
 // ConsumerPortalProxyReady condition on the AITenant.
-func (r *Reconciler) reconcileProxyCondition(ctx context.Context, aitenant *unstructured.Unstructured, infraNamespace string,
-	mode Mode, routesReady bool) error {
-	status, reason, message, err := r.proxyDeploymentHealth(ctx, infraNamespace)
+func (r *Reconciler) reconcileProxyCondition(ctx context.Context, aitenant *unstructured.Unstructured,
+	infraNamespace string, mode Mode, routesReady bool, instance string) error {
+	names := portalNamesFor(aitenant.GetName())
+	status, reason, message, err := r.proxyDeploymentHealth(ctx, infraNamespace, names, instance)
 	if err != nil {
 		return err
 	}
@@ -664,19 +670,18 @@ func deploymentCondition(deployment *unstructured.Unstructured, conditionType st
 // maasTenantConfigForProxyDeployment maps the auth proxy Deployment's status
 // changes to the MaasTenantConfigs whose infrastructure namespace contains
 // it, so a crash loop or recovery re-reconciles the portal immediately
-// instead of waiting for the resync interval.
+// instead of waiting for the resync interval. The watch predicate already
+// keeps everything but portal Deployments out, whatever their per-tenant
+// name.
 func (r *Reconciler) maasTenantConfigForProxyDeployment(ctx context.Context, obj client.Object) []reconcile.Request {
-	if obj.GetName() != AuthProxyName {
-		return nil
-	}
-	return r.maasTenantConfigsForInfraNamespace(ctx, obj.GetNamespace())
+	return r.maasTenantConfigForInstance(ctx, obj)
 }
 
 // maasTenantConfigForProxyPod maps the auth proxy pods' status transitions
 // (crash-loop restarts, back-off, recovery) to the MaasTenantConfigs whose
 // infrastructure namespace contains them.
 func (r *Reconciler) maasTenantConfigForProxyPod(ctx context.Context, obj client.Object) []reconcile.Request {
-	return r.maasTenantConfigsForInfraNamespace(ctx, obj.GetNamespace())
+	return r.maasTenantConfigForInstance(ctx, obj)
 }
 
 // maasTenantConfigsForInfraNamespace lists the MaasTenantConfigs whose

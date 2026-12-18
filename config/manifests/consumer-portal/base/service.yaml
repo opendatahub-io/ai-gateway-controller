@@ -1,18 +1,19 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: maas-consumer-portal-auth-proxy
+  name: CONSUMER_PORTAL_PROXY_NAME
   labels:
-    app.kubernetes.io/name: maas-consumer-portal-auth-proxy
+    app.kubernetes.io/name: CONSUMER_PORTAL_PROXY_NAME
     app.kubernetes.io/part-of: maas-consumer-portal
   annotations:
-    service.beta.openshift.io/serving-cert-secret-name: maas-consumer-portal-auth-proxy-tls
+    service.beta.openshift.io/serving-cert-secret-name: CONSUMER_PORTAL_TLS_SECRET_NAME
     # Namespace is applied by pkg/consumerportal Render SetNamespace.
     # Re-arm: delete when lint corpus is post-render.
     ignore-check.kube-linter.io/use-namespace: "namespace omitted by design; Render SetNamespace at apply"
 spec:
   selector:
-    app.kubernetes.io/name: maas-consumer-portal-auth-proxy
+    app.kubernetes.io/name: CONSUMER_PORTAL_PROXY_NAME
+    ai-gateway-controller.opendatahub.io/consumer-portal-instance: CONSUMER_PORTAL_INSTANCE
   ports:
     - name: https
       port: 4180

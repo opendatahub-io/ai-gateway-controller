@@ -15,12 +15,11 @@ limitations under the License.
 */
 
 // Package consumerportal reconciles the MaaS consumer portal auth proxy
-// (kube-auth-proxy) described in ODH-ADR-MS-0008. Users sign in with the
-// tenant's OIDC provider, or with OpenShift OAuth when the tenant has no
-// spec.oidc and the cluster runs the OpenShift OAuth server. The proxy runs as a
-// standalone Deployment in the tenant's infrastructure namespace, independent
-// of the RHOAI Platform GatewayConfig. For the MVP only the default AITenant
-// serves the consumer portal.
+// (kube-auth-proxy) described in ODH-ADR-MS-0008 for every AITenant. Users
+// sign in with the tenant's OIDC provider, or with OpenShift OAuth when the
+// tenant has no spec.oidc and the cluster runs the OpenShift OAuth server.
+// The proxy runs as a standalone Deployment in the tenant's infrastructure
+// namespace, independent of the RHOAI Platform GatewayConfig.
 package consumerportal
 
 import (
@@ -115,7 +114,7 @@ var (
 	}
 )
 
-// Reconciler deploys the consumer portal auth proxy for the default AITenant.
+// Reconciler deploys the consumer portal auth proxy for the AITenant.
 type Reconciler struct {
 	Client    client.Client
 	APIReader client.Reader
@@ -140,24 +139,26 @@ type Reconciler struct {
 }
 
 // CacheByObject scopes the manager's informer caches for the auth proxy
-// watches to the proxy's own objects. Without it the Deployment watch caches
-// every Deployment in the cluster (full objects) and the pod watch caches the
-// metadata of every pod, while the predicates only filter events, not the
-// cache. Cache entries are keyed by GVK, so the same selector covers the
-// typed, unstructured and metadata-only informers for each kind. Nothing in
-// this controller reads Deployments or Pods through the cached client (every
-// read goes through the APIReader), so the scoping hides nothing a reader
-// needs. Managed fields are stripped as well: no watch handler reads them.
+// watches to the portal's own objects: every tenant's proxy carries the
+// part-of label, whatever its per-tenant name. Without it the Deployment
+// watch caches every Deployment in the cluster (full objects) and the pod
+// watch caches the metadata of every pod, while the predicates only filter
+// events, not the cache. Cache entries are keyed by GVK, so the same selector
+// covers the typed, unstructured and metadata-only informers for each kind.
+// Nothing in this controller reads Deployments or Pods through the cached
+// client (every read goes through the APIReader), so the scoping hides
+// nothing a reader needs. Managed fields are stripped as well: no watch
+// handler reads them.
 func CacheByObject() map[client.Object]cache.ByObject {
-	selector := labels.SelectorFromSet(labels.Set{"app.kubernetes.io/name": AuthProxyName})
+	selector := labels.SelectorFromSet(labels.Set{"app.kubernetes.io/part-of": "maas-consumer-portal"})
 	return map[client.Object]cache.ByObject{
 		&appsv1.Deployment{}: {Label: selector, Transform: cache.TransformStripManagedFields()},
 		&corev1.Pod{}:        {Label: selector, Transform: cache.TransformStripManagedFields()},
 	}
 }
 
-// SetupWithManager watches MaasTenantConfig (primary) and the default
-// AITenant, which carries the OIDC settings and the Gateway reference.
+// SetupWithManager watches MaasTenantConfig (primary) and the AITenants,
+// which carry the OIDC settings and the Gateway references.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	dsci := &unstructured.Unstructured{}
 	dsci.SetGroupVersionKind(gvkDSCI)
@@ -183,11 +184,12 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Portal route status (Accepted/ResolvedRefs) drives readiness.
 		Watches(httpRoute, handler.EnqueueRequestsFromMapFunc(r.maasTenantConfigForPortalRoute)).
 		// Auth proxy health (crash loops, rollout failures, recovery) drives
-		// the ConsumerPortalProxyReady condition on the AITenant. The name predicate
-		// keeps every other Deployment in the cluster out of the mapper.
+		// the ConsumerPortalProxyReady condition on the AITenant. The
+		// managed-label predicate keeps every other Deployment in the cluster
+		// out of the mapper, whatever the proxy's per-tenant name.
 		Watches(deployment, handler.EnqueueRequestsFromMapFunc(r.maasTenantConfigForProxyDeployment),
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
-				return obj.GetName() == AuthProxyName
+				return obj.GetLabels()["app.kubernetes.io/part-of"] == "maas-consumer-portal"
 			}))).
 		// A stalled rollout goes quiet at the Deployment level (its status
 		// stops changing while the new pod keeps crash-looping), so the pods
@@ -195,7 +197,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// only keeps it cheap; the label predicate keeps it quiet.
 		WatchesMetadata(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.maasTenantConfigForProxyPod),
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
-				return obj.GetLabels()["app.kubernetes.io/name"] == AuthProxyName
+				return obj.GetLabels()["app.kubernetes.io/part-of"] == "maas-consumer-portal"
 			})))
 	// The DSCI watch only works when its CRD is installed: without it the
 	// informer cannot sync and manager startup fails. Clusters without a DSCI
@@ -223,7 +225,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 func (r *Reconciler) maasTenantConfigForAITenant(_ context.Context, obj client.Object) []reconcile.Request {
 	aitenant, ok := obj.(*unstructured.Unstructured)
-	if !ok || aitenant.GetName() != tenant.DefaultAITenantName {
+	if !ok {
 		return nil
 	}
 	namespace, ok := tenant.ConfigNamespace(aitenant)
@@ -236,8 +238,11 @@ func (r *Reconciler) maasTenantConfigForAITenant(_ context.Context, obj client.O
 	}}}
 }
 
-// maasTenantConfigForSecret maps the proxy credentials Secret and the tenant
-// client Secret named by the default AITenant to the default MaasTenantConfig.
+// maasTenantConfigForSecret maps the proxy credentials Secrets and the tenant
+// client Secret named by any AITenant to that tenant's MaasTenantConfig. A
+// Secret event can match several tenants when several AITenants share one
+// infrastructure namespace (every portal name is per tenant), so every match
+// is enqueued.
 func (r *Reconciler) maasTenantConfigForSecret(ctx context.Context, obj client.Object) []reconcile.Request {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(tenant.AITenantGVK.GroupVersion().WithKind(tenant.AITenantGVK.Kind + "List"))
@@ -245,26 +250,25 @@ func (r *Reconciler) maasTenantConfigForSecret(ctx context.Context, obj client.O
 		r.Log.Error(err, "unable to list AITenants while mapping Secret event")
 		return nil
 	}
+	var requests []reconcile.Request
 	for i := range list.Items {
 		aitenant := &list.Items[i]
-		if aitenant.GetName() != tenant.DefaultAITenantName {
-			continue
-		}
 		namespace, ok := tenant.ConfigNamespace(aitenant)
 		if !ok {
-			return nil
+			continue
 		}
+		names := portalNamesFor(aitenant.GetName())
 		name, _, refOK := ClientSecretRef(aitenant)
-		if obj.GetName() == CredentialsSecretName || obj.GetName() == RedisSecretName ||
-			obj.GetName() == OAuthCredentialsSecretName ||
+		if obj.GetName() == names.CredentialsSecretName || obj.GetName() == names.RedisSecretName ||
+			obj.GetName() == names.OAuthCredentialsSecretName ||
 			(refOK && obj.GetNamespace() == namespace && obj.GetName() == name) {
-			return []reconcile.Request{{NamespacedName: types.NamespacedName{
+			requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{
 				Namespace: namespace,
 				Name:      tenant.MaasTenantConfigInstanceName,
-			}}}
+			}})
 		}
 	}
-	return nil
+	return requests
 }
 
 // maasTenantConfigForCABundle maps the platform CA bundle ConfigMap to the
@@ -303,10 +307,27 @@ func (r *Reconciler) maasTenantConfigForClusterAuthentication(ctx context.Contex
 
 // maasTenantConfigForPortalRoute maps the portal HTTPRoutes' status changes
 // (Accepted/ResolvedRefs) to the MaasTenantConfigs in whose infrastructure
-// namespace the routes live.
+// namespace the routes live. The routes are matched by the managed-by label,
+// not by name, so the mapper stays correct for any tenant's route names
+// (RHAI-149713).
 func (r *Reconciler) maasTenantConfigForPortalRoute(ctx context.Context, obj client.Object) []reconcile.Request {
-	if obj.GetName() != PortalRouteName && obj.GetName() != OAuthRouteName {
+	if obj.GetLabels()[tenant.LabelManagedBy] != tenant.ManagedByAIGatewayController {
 		return nil
+	}
+	return r.maasTenantConfigForInstance(ctx, obj)
+}
+
+// maasTenantConfigForInstance maps an object event to the one MaasTenantConfig
+// its portal-instance label names (the label is the config's namespace), so a
+// tenant's event re-reconciles only that tenant. Objects without the label
+// (none this controller renders) fall back to mapping by infrastructure
+// namespace.
+func (r *Reconciler) maasTenantConfigForInstance(ctx context.Context, obj client.Object) []reconcile.Request {
+	if instance := obj.GetLabels()[LabelPortalInstance]; instance != "" {
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{
+			Namespace: instance,
+			Name:      tenant.MaasTenantConfigInstanceName,
+		}}}
 	}
 	return r.maasTenantConfigsForInfraNamespace(ctx, obj.GetNamespace())
 }
@@ -314,13 +335,13 @@ func (r *Reconciler) maasTenantConfigForPortalRoute(ctx context.Context, obj cli
 // redisConfig reads the optional customer-provided Redis Secret. A missing
 // Secret keeps cookie sessions; a present one enables server-side sessions
 // and its hash rolls the proxy when the connection details change.
-func (r *Reconciler) redisConfig(ctx context.Context, namespace string) (url, hash string, err error) {
+func (r *Reconciler) redisConfig(ctx context.Context, namespace string, names portalNames) (url, hash string, err error) {
 	secret := &corev1.Secret{}
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: RedisSecretName}, secret); err != nil {
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: names.RedisSecretName}, secret); err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", "", nil
 		}
-		return "", "", fmt.Errorf("get Secret %s/%s: %w", namespace, RedisSecretName, err)
+		return "", "", fmt.Errorf("get Secret %s/%s: %w", namespace, names.RedisSecretName, err)
 	}
 	url = string(secret.Data["connection-url"])
 	if url == "" {
@@ -356,7 +377,7 @@ func (r *Reconciler) allMaasTenantConfigs(ctx context.Context) []reconcile.Reque
 	return requests
 }
 
-// Reconcile applies the auth proxy when the default AITenant is ready, has a
+// Reconcile applies the auth proxy when the AITenant is ready, has a
 // Gateway, enables the consumer portal, and has a sign-in mode (OIDC, or
 // OpenShift OAuth as the fallback). Otherwise it removes any proxy it
 // previously created.
@@ -378,9 +399,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !mtc.GetDeletionTimestamp().IsZero() {
 		return ctrl.Result{}, r.disable(ctx, mtc, infraNamespace, nil)
 	}
-	if !IsDefaultTenant(mtc) {
-		return ctrl.Result{}, r.disable(ctx, mtc, infraNamespace, nil)
-	}
 
 	aitenant, state, err := r.classifyAITenant(ctx, mtc)
 	if err != nil {
@@ -390,7 +408,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return r.handleTenantNotReady(ctx, log, mtc, infraNamespace, aitenant, state)
 	}
 	if !PortalEnabled(aitenant) {
-		log.Info("consumer portal is disabled on the default AITenant; removing the auth proxy")
+		log.Info("consumer portal is disabled on the AITenant; removing the auth proxy")
 		return ctrl.Result{}, r.disable(ctx, mtc, infraNamespace, aitenant)
 	}
 	// OIDC when the tenant configures an issuer; otherwise OpenShift sign-in
@@ -416,7 +434,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// it the client-bound rule would compare against an empty string and
 	// reject every token.
 	if mode == ModeOIDC && OIDCClientID(aitenant) == "" {
-		log.Info("default AITenant has no OIDC clientId; will retry")
+		log.Info("AITenant has no OIDC clientId; will retry")
 		return r.waitForOIDCClient(ctx, log, mtc, aitenant, infraNamespace)
 	}
 	if infraNamespace == "" {
@@ -426,7 +444,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	gatewayName, gatewayNamespace, ok := tenant.GatewayRef(aitenant)
 	if !ok {
-		log.Info("default AITenant status.gatewayRef is not populated yet; will retry")
+		log.Info("AITenant status.gatewayRef is not populated yet; will retry")
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	}
 	hostname, listener, err := r.gatewayHostname(ctx, gatewayNamespace, gatewayName)
@@ -490,7 +508,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// their own Redis (typically the Kuadrant/Limitador one) by creating the
 	// well-known Secret in the infrastructure namespace. Without it the proxy
 	// keeps cookie sessions.
-	redisURL, redisHash, err := r.redisConfig(ctx, infraNamespace)
+	names := portalNamesFor(aitenant.GetName())
+	redisURL, redisHash, err := r.redisConfig(ctx, infraNamespace, names)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -542,7 +561,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.pruneStaleGrants(ctx, mtc.GetNamespace(), dashboardNamespace); err != nil {
 		return ctrl.Result{}, err
 	}
-	return r.publishPortal(ctx, log, mtc, aitenant, infraNamespace, hostname, mode)
+	return r.publishPortal(ctx, log, mtc, aitenant, names, infraNamespace, hostname, mode)
 }
 
 // publishPortal reports the portal's health on the AITenant and, once both
@@ -553,8 +572,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 // retry. The OIDC credentials Secret is never pruned the other way round: an
 // administrator may have provided it.
 func (r *Reconciler) publishPortal(ctx context.Context, log logr.Logger, mtc, aitenant *unstructured.Unstructured,
-	infraNamespace, hostname string, mode Mode) (ctrl.Result, error) {
-	ready, routesErr := r.routesReady(ctx, infraNamespace)
+	names portalNames, infraNamespace, hostname string, mode Mode) (ctrl.Result, error) {
+	ready, routesErr := r.routesReady(ctx, infraNamespace, names)
 
 	// Report the proxy's own health next to the issuer health the
 	// maas-controller reports (OIDCReady): a broken proxy crashes or fails to
@@ -570,7 +589,7 @@ func (r *Reconciler) publishPortal(ctx context.Context, log logr.Logger, mtc, ai
 	if routesErr != nil {
 		return ctrl.Result{}, routesErr
 	}
-	reportErr := r.reconcileProxyCondition(ctx, aitenant, infraNamespace, mode, ready)
+	reportErr := r.reconcileProxyCondition(ctx, aitenant, infraNamespace, mode, ready, mtc.GetNamespace())
 	if reportErr != nil {
 		log.Info("cannot report the consumer portal auth proxy health; will retry", "detail", reportErr)
 	}
@@ -613,7 +632,7 @@ func (r *Reconciler) publishPortal(ctx context.Context, log logr.Logger, mtc, ai
 func (r *Reconciler) reconcileModeCredentials(ctx context.Context, log logr.Logger, mtc, aitenant *unstructured.Unstructured,
 	mode Mode, infraNamespace, hostname string) (hash, manifestPath string, stop *ctrl.Result, err error) {
 	if mode != ModeOpenShift {
-		hash, ready, err := r.reconcileCredentials(ctx, log, aitenant, infraNamespace)
+		hash, ready, err := r.reconcileCredentials(ctx, log, aitenant, infraNamespace, mtc.GetNamespace())
 		if err != nil {
 			return "", "", &ctrl.Result{}, err
 		}
@@ -703,7 +722,7 @@ func (r *Reconciler) teardown(ctx context.Context, mtc *unstructured.Unstructure
 		return statusErr
 	}
 	if infraNamespace != "" {
-		if err := r.cleanup(ctx, mtc.GetNamespace(), infraNamespace); err != nil {
+		if err := r.cleanup(ctx, mtc.GetNamespace(), infraNamespace, r.portalNamesForMTC(ctx, mtc)); err != nil {
 			return err
 		}
 	}
@@ -752,8 +771,8 @@ func (r *Reconciler) dashboardNamespace(ctx context.Context) (string, error) {
 	return DefaultDashboardNamespace, nil
 }
 
-func (r *Reconciler) routesReady(ctx context.Context, namespace string) (bool, error) {
-	for _, name := range []string{PortalRouteName, OAuthRouteName} {
+func (r *Reconciler) routesReady(ctx context.Context, namespace string, names portalNames) (bool, error) {
+	for _, name := range []string{names.PortalRouteName, names.OAuthRouteName} {
 		route := &unstructured.Unstructured{}
 		route.SetGroupVersionKind(gvkHTTPRoute)
 		// APIReader bypasses the informer cache: the routes were applied
@@ -840,10 +859,40 @@ func (r *Reconciler) pruneStaleGrants(ctx context.Context, instance, keepNamespa
 	return nil
 }
 
+// portalNamesForMTC returns the portal names of the AITenant a
+// MaasTenantConfig belongs to, in the order teardown must prefer:
+//
+//  1. the live owning AITenant, resolved and ownership-validated through
+//     status.tenantNamespace (resolveOwnedAITenant);
+//  2. when that AITenant no longer exists, the owning annotation's name —
+//     it is what reconcile rendered the objects from, and the tenant-name
+//     label may have been edited or removed in between;
+//  3. the tenant-name label, and then the default tenant, only when there is
+//     no annotation at all or the annotation fails ownership validation
+//     (the AITenant exists but does not own this MaasTenantConfig — its
+//     names are not ours to use).
+//
+// Every deletion is still gated on the instance label, so a wrong fallback
+// can at worst leak objects, never delete another tenant's.
+func (r *Reconciler) portalNamesForMTC(ctx context.Context, mtc *unstructured.Unstructured) portalNames {
+	aitenant, err := r.resolveOwnedAITenant(ctx, mtc)
+	if err == nil && aitenant != nil {
+		return portalNamesFor(aitenant.GetName())
+	}
+	if err == nil && aitenant == nil {
+		// The AITenant is gone; the annotation is the remaining record of
+		// whose objects this config deployed.
+		if name, _, ok := tenant.OwningAITenantRef(mtc); ok {
+			return portalNamesFor(name)
+		}
+	}
+	return portalNamesFor(tenantNameOf(mtc))
+}
+
 // cleanup deletes the auth proxy resources this controller owns. Objects
 // without the ai-gateway-controller managed-by label or belonging to another
 // portal instance are left alone.
-func (r *Reconciler) cleanup(ctx context.Context, instance, namespace string) error {
+func (r *Reconciler) cleanup(ctx context.Context, instance, namespace string, names portalNames) error {
 	for _, gvk := range consumerPortalObjects {
 		list := &unstructured.UnstructuredList{}
 		list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
@@ -872,22 +921,24 @@ func (r *Reconciler) cleanup(ctx context.Context, instance, namespace string) er
 	for _, gvk := range authProxyObjects {
 		obj := &unstructured.Unstructured{}
 		obj.SetGroupVersionKind(gvk)
-		if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: AuthProxyName}, obj); err != nil {
+		if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: names.ProxyName}, obj); err != nil {
 			if apierrors.IsNotFound(err) {
 				continue
 			}
-			return fmt.Errorf("get %s %s/%s: %w", gvk.Kind, namespace, AuthProxyName, err)
+			return fmt.Errorf("get %s %s/%s: %w", gvk.Kind, namespace, names.ProxyName, err)
 		}
-		if obj.GetLabels()[tenant.LabelManagedBy] != tenant.ManagedByAIGatewayController {
+		labels := obj.GetLabels()
+		if labels[tenant.LabelManagedBy] != tenant.ManagedByAIGatewayController ||
+			labels[LabelPortalInstance] != instance {
 			continue
 		}
 		if err := r.Client.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete %s %s/%s: %w", gvk.Kind, namespace, AuthProxyName, err)
+			return fmt.Errorf("delete %s %s/%s: %w", gvk.Kind, namespace, names.ProxyName, err)
 		}
 	}
 	// Credentials the controller built are removed; an administrator's
 	// hand-made Secret is left alone.
-	return r.deleteManagedSecret(ctx, namespace, CredentialsSecretName)
+	return r.deleteManagedSecret(ctx, namespace, names.CredentialsSecretName, instance)
 }
 
 func (r *Reconciler) ensureFinalizer(ctx context.Context, mtc *unstructured.Unstructured) error {

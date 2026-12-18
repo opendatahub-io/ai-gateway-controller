@@ -728,7 +728,7 @@ func TestReconcileRetriesPortalStatusRemovalAfterFinalizer(t *testing.T) {
 const testOAuthClientName = "maas-consumer-portal-" + tenant.DefaultAITenantName
 
 func ownOAuthClient(secret, host string) *unstructured.Unstructured {
-	u := oauthClient(testOAuthClientName, secret, host, testTenantNamespace)
+	u := oauthClient(testOAuthClientName, secret, host, testTenantNamespace, defaultTestNames)
 	u.SetResourceVersion("42")
 	return &u
 }
@@ -744,7 +744,7 @@ func TestEnsureOAuthClientUpdatesOwnClient(t *testing.T) {
 		t.Fatalf("get OAuthClient: %v", err)
 	}
 
-	if err := r.ensureOAuthClient(context.Background(), oauthClient(testOAuthClientName, "new", testHostname, testTenantNamespace)); err != nil {
+	if err := r.ensureOAuthClient(context.Background(), oauthClient(testOAuthClientName, "new", testHostname, testTenantNamespace, defaultTestNames)); err != nil {
 		t.Fatalf("ensureOAuthClient on our own client: %v", err)
 	}
 	applied := rec.byKey["OAuthClient//"+testOAuthClientName]
@@ -776,7 +776,7 @@ func TestEnsureOAuthClientFailsOnConflict(t *testing.T) {
 			return next(ctx, c, obj, patch, opts...)
 		}
 	}, ownOAuthClient("old", testHostname))
-	err := r.ensureOAuthClient(context.Background(), oauthClient(testOAuthClientName, "new", testHostname, testTenantNamespace))
+	err := r.ensureOAuthClient(context.Background(), oauthClient(testOAuthClientName, "new", testHostname, testTenantNamespace, defaultTestNames))
 	if !apierrors.IsConflict(err) {
 		t.Errorf("err = %v, want a conflict", err)
 	}
@@ -801,7 +801,7 @@ func TestReconcileOAuthCredentialsRotation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			objects := []client.Object{newAITenant(aitenantOpts{}), ownOAuthClient("old-client", testHostname)}
 			if tc.secretData != nil {
-				secret := credentialsSecret(testInfraNamespace, tc.secretData)
+				secret := credentialsSecret(testInfraNamespace, tc.secretData, defaultTestNames, testTenantNamespace)
 				secret.SetName(OAuthCredentialsSecretName)
 				objects = append(objects, &secret)
 			}
@@ -988,8 +988,8 @@ func TestMapperIgnoresUnrelatedObjects(t *testing.T) {
 // when it carries this instance's labels, and fences the delete on its UID.
 func TestCleanupOpenShiftModeDeletesOnlyOwnNamedClient(t *testing.T) {
 	mtc := newMTC(tenant.DefaultAITenantName, testInfraNamespace)
-	decoy := oauthClient("maas-consumer-portal-decoy", "s", testHostname, testTenantNamespace)
-	secret := credentialsSecret(testInfraNamespace, map[string][]byte{keyClientID: []byte("x")})
+	decoy := oauthClient("maas-consumer-portal-decoy", "s", testHostname, testTenantNamespace, defaultTestNames)
+	secret := credentialsSecret(testInfraNamespace, map[string][]byte{keyClientID: []byte("x")}, defaultTestNames, testTenantNamespace)
 	secret.SetName(OAuthCredentialsSecretName)
 
 	t.Run("own client", func(t *testing.T) {

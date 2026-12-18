@@ -1,15 +1,15 @@
 apiVersion: kuadrant.io/v1
 kind: AuthPolicy
 metadata:
-  name: maas-consumer-portal-oauth2-anonymous
+  name: CONSUMER_PORTAL_ANONYMOUS_POLICY_NAME
   labels:
-    app.kubernetes.io/name: maas-consumer-portal-oauth2
+    app.kubernetes.io/name: CONSUMER_PORTAL_OAUTH_ROUTE_NAME
     app.kubernetes.io/part-of: maas-consumer-portal
 spec:
   targetRef:
     group: gateway.networking.k8s.io
     kind: HTTPRoute
-    name: maas-consumer-portal-oauth2
+    name: CONSUMER_PORTAL_OAUTH_ROUTE_NAME
   rules:
     authentication:
       public-login:
@@ -18,15 +18,15 @@ spec:
 apiVersion: kuadrant.io/v1
 kind: AuthPolicy
 metadata:
-  name: maas-consumer-portal-session
+  name: CONSUMER_PORTAL_SESSION_POLICY_NAME
   labels:
-    app.kubernetes.io/name: maas-consumer-portal
+    app.kubernetes.io/name: CONSUMER_PORTAL_PORTAL_ROUTE_NAME
     app.kubernetes.io/part-of: maas-consumer-portal
 spec:
   targetRef:
     group: gateway.networking.k8s.io
     kind: HTTPRoute
-    name: maas-consumer-portal
+    name: CONSUMER_PORTAL_PORTAL_ROUTE_NAME
   rules:
     authentication:
       # A BFF may present the user access token directly; a browser presents
