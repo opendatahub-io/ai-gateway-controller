@@ -1,0 +1,144 @@
+# Opens a PR that bumps the praxis gateway-controller Go module pin to the tip
+# of its main branch and regenerates the CRDs/RBAC derived from it. The go.mod
+# version is the single pin for the embedded Praxis core; gateway-controller has
+# no release tags, so Dependabot never proposes these bumps.
+#
+# Uses the odh-release-bot App token so the PR triggers CI without manual
+# approval. Bump PRs are reviewed and merged like any other change.
+
+name: Update Praxis Pin
+
+on:
+  schedule:
+    - cron: '0 6 * * 1-5'  # Weekdays at 06:00 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+# A manual run overlapping the cron one would race on sync/update-praxis-pin.
+concurrency:
+  group: update-praxis-pin
+  cancel-in-progress: false
+
+jobs:
+  update-praxis-pin:
+    if: github.repository == 'opendatahub-io/ai-gateway-controller' && github.ref == 'refs/heads/main'
+    name: Bump praxis gateway-controller pin
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Bump pin and regenerate manifests
+        id: bump
+        run: ./hack/scripts/update-praxis-pin.sh
+
+      - name: Report already up to date
+        if: steps.bump.outputs.updates-needed != 'true'
+        run: |
+          echo "praxis gateway-controller pin is already at the tip of main. Nothing to bump."
+          {
+            echo "## ✅ Update Praxis Pin"
+            echo ""
+            echo "\`github.com/praxis-proxy/gateway-controller\` is already at the tip of \`main\` (or is not a dependency in \`go.mod\`). No PR opened."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summarize changes
+        if: steps.bump.outputs.updates-needed == 'true'
+        env:
+          OLD_VERSION: ${{ steps.bump.outputs.old-version }}
+          NEW_VERSION: ${{ steps.bump.outputs.new-version }}
+          COMPARE_URL: ${{ steps.bump.outputs.compare-url }}
+        run: |
+          # Stage first so newly generated files (e.g. a new CRD) show up too;
+          # create-pull-request commits staged changes as-is.
+          git add -A
+          DIFF_STAT=$(git diff --cached --stat)
+          echo "Bumped praxis gateway-controller: ${OLD_VERSION} -> ${NEW_VERSION}"
+          echo "Upstream changes: ${COMPARE_URL}"
+          echo "Changed files:"
+          echo "${DIFF_STAT}"
+          {
+            echo "## 🔄 Update Praxis Pin — bump found"
+            echo ""
+            echo "| Detail | Value |"
+            echo "|--------|-------|"
+            echo "| Module | \`github.com/praxis-proxy/gateway-controller\` |"
+            echo "| From | \`${OLD_VERSION}\` |"
+            echo "| To | \`${NEW_VERSION}\` |"
+            echo "| Upstream changes | ${COMPARE_URL} |"
+            echo ""
+            echo "### Changed files"
+            echo '```'
+            echo "${DIFF_STAT}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Generate GitHub App token
+        if: steps.bump.outputs.updates-needed == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.ODH_RELEASE_BOT_APP_ID }}
+          private-key: ${{ secrets.ODH_RELEASE_BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Create pull request
+        if: steps.bump.outputs.updates-needed == 'true'
+        id: create-pr
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          author: odh-release-bot[bot] <169063859+odh-release-bot[bot]@users.noreply.github.com>
+          committer: odh-release-bot[bot] <169063859+odh-release-bot[bot]@users.noreply.github.com>
+          signoff: true
+          commit-message: "chore(deps): bump praxis gateway-controller to ${{ steps.bump.outputs.new-version }}"
+          title: "chore(deps): bump praxis gateway-controller"
+          labels: dependencies
+          body: |
+            Bumps `github.com/praxis-proxy/gateway-controller` from `${{ steps.bump.outputs.old-version }}` to `${{ steps.bump.outputs.new-version }}` (tip of `main`) and regenerates the CRDs and RBAC with `make manifests`.
+
+            Upstream changes: ${{ steps.bump.outputs.compare-url }}
+
+            The Praxis core is compiled into the manager, so review this like a code change. `go get` may also raise shared dependencies (for example `k8s.io/*`) to the versions gateway-controller requires.
+          branch: sync/update-praxis-pin
+          delete-branch: true
+
+      - name: Report pull request
+        if: steps.bump.outputs.updates-needed == 'true'
+        env:
+          PR_NUMBER: ${{ steps.create-pr.outputs.pull-request-number }}
+          PR_URL: ${{ steps.create-pr.outputs.pull-request-url }}
+          PR_OPERATION: ${{ steps.create-pr.outputs.pull-request-operation }}
+        run: |
+          case "${PR_OPERATION}" in
+            created) ACTION="Created new" ;;
+            updated) ACTION="Updated existing" ;;
+            *)       ACTION="No change to" ;;
+          esac
+          echo "✅ ${ACTION} praxis pin PR #${PR_NUMBER}: ${PR_URL}"
+          {
+            echo "## ✅ Update Praxis Pin — ${ACTION} PR"
+            echo ""
+            echo "**PR:** [#${PR_NUMBER}](${PR_URL})"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report failure
+        if: failure()
+        run: |
+          echo "::error title=Update Praxis Pin failed::See the failed step above for details"
+          {
+            echo "## ❌ Update Praxis Pin — FAILED"
+            echo ""
+            echo "The pin bump, \`make manifests\`, or PR creation failed. Check the failed step's log, fix on \`main\`, and re-run this workflow."
+          } >> "$GITHUB_STEP_SUMMARY"

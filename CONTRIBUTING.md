@@ -45,6 +45,12 @@ this file only covers process (PR/CI conventions), not design decisions.
   live separately under `config/manifests/external-model/` and are not part
   of the generated tree.
   Run this and commit the diff whenever you bump `PRAXIS_EXTPROC_COMMIT`.
+- `make update-praxis-pin` — bump the `github.com/praxis-proxy/gateway-controller`
+  pin in `go.mod` to the tip of its `main` branch, then run `go mod tidy` and
+  `make manifests` so the generated Praxis CRDs and RBAC match. The go.mod
+  version is the only pin for the embedded Praxis core. The
+  `update-praxis-pin.yml` workflow runs this on weekdays and opens a PR, because
+  gateway-controller has no release tags for Dependabot to track.
 - `make install` / `make uninstall` — apply or remove `config/self/default`
   (SA, RBAC, Deployment) standalone, namespace `opendatahub`, for local testing
   ahead of `ai-gateway-operator` vendoring this repo as a sibling of
@@ -82,6 +88,7 @@ this file only covers process (PR/CI conventions), not design decisions.
 | `ci.yml` / `build` | PR + push to `main` | `make binary` compiles |
 | `ci.yml` / `verify-manifests` | PR + push to `main` | Re-runs `hack/scripts/get-manifests.sh` and fails if `config/manifests/praxis-extproc` drifts from the pinned commit — see "Development setup" |
 | `ci.yml` / `typos` | PR + push to `main` | `crate-ci/typos` spell check |
+| `update-praxis-pin.yml` | Weekdays + manual | Opens a `chore(deps)` PR bumping the praxis gateway-controller `go.mod` pin and regenerated CRDs/RBAC (see `make update-praxis-pin`) |
 | `ci.yml` / `shellcheck` | PR + push to `main` | `shellcheck` on `hack/` scripts |
 | `pr-conventions.yml` | PR events | PR title format, DCO, PR size cap — see "Pull request process" |
 | `zizmor.yml` | PR targeting `main` | Security-focused SAST on the GitHub Actions workflow files themselves (template injection, unpinned actions, excessive permissions); results go to the repo's Security tab |
@@ -136,6 +143,7 @@ Don't add request-path Go tests (route matching, header forwarding) directly to 
 | `config/manifests/praxis-extproc/` | Exact pinned `praxis-extproc` manifests; never add controller-specific patches here |
 | `config/manifests/external-model/` | Controller-owned Kustomize composition and ExternalModel EnvoyFilter patches |
 | `hack/scripts/get-manifests.sh` | Pinned-commit vendoring for `config/manifests/praxis-extproc/` |
+| `hack/scripts/update-praxis-pin.sh` | Bumps the praxis gateway-controller `go.mod` pin and regenerates its manifests |
 | `Makefile`, `tools.mk` | Build/test/lint/tidy/get-manifests/build-image targets |
 
 See [DESIGN.md](./DESIGN.md) for why `config/` is split this way and how this

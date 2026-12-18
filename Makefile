@@ -114,6 +114,10 @@ endif
 get-manifests: ##	vendor the praxis-extproc kustomize overlay (see hack/scripts/get-manifests.sh)
 	./hack/scripts/get-manifests.sh
 
+.PHONY: update-praxis-pin
+update-praxis-pin: ##	bump the praxis gateway-controller go.mod pin to its main tip and regenerate manifests
+	./hack/scripts/update-praxis-pin.sh
+
 # Report-only Go 1.26+ modernizer suggestions (go tool fix's mapsloop, rangeint,
 # omitzero, etc.) — deliberately not part of "build"/"lint"/CI; golangci-lint's
 # "modernize" linter is disabled in .golangci.yml for the same reason.
