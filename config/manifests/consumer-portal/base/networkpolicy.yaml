@@ -2,14 +2,15 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: maas-consumer-portal-auth-proxy
+  name: CONSUMER_PORTAL_PROXY_NAME
   labels:
-    app.kubernetes.io/name: maas-consumer-portal-auth-proxy
+    app.kubernetes.io/name: CONSUMER_PORTAL_PROXY_NAME
     app.kubernetes.io/part-of: maas-consumer-portal
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: maas-consumer-portal-auth-proxy
+      app.kubernetes.io/name: CONSUMER_PORTAL_PROXY_NAME
+      ai-gateway-controller.opendatahub.io/consumer-portal-instance: CONSUMER_PORTAL_INSTANCE
   policyTypes:
     - Ingress
   ingress:

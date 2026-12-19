@@ -40,10 +40,10 @@
 # touched by a mode switch.
 - op: replace
   path: /spec/template/spec/containers/0/env/0/valueFrom/secretKeyRef/name
-  value: maas-consumer-portal-auth-proxy-oauth-creds
+  value: CONSUMER_PORTAL_OAUTH_CREDS_SECRET_NAME
 - op: replace
   path: /spec/template/spec/containers/0/env/1/valueFrom/secretKeyRef/name
-  value: maas-consumer-portal-auth-proxy-oauth-creds
+  value: CONSUMER_PORTAL_OAUTH_CREDS_SECRET_NAME
 - op: replace
   path: /spec/template/spec/containers/0/env/2/valueFrom/secretKeyRef/name
-  value: maas-consumer-portal-auth-proxy-oauth-creds
+  value: CONSUMER_PORTAL_OAUTH_CREDS_SECRET_NAME

@@ -150,7 +150,7 @@ func TestProxyHealthRollout(t *testing.T) {
 				objects = append(objects, pod)
 			}
 			r, _ := newReconciler(t, objects...)
-			status, reason, message, err := r.proxyDeploymentHealth(context.Background(), testInfraNamespace)
+			status, reason, message, err := r.proxyDeploymentHealth(context.Background(), testInfraNamespace, defaultTestNames, testTenantNamespace)
 			if err != nil {
 				t.Fatalf("proxyDeploymentHealth: %v", err)
 			}
@@ -265,7 +265,7 @@ func TestRemoveProxyConditionOwnershipByIncarnation(t *testing.T) {
 // informers are scoped to the auth proxy's own objects.
 func TestCacheByObjectScopesProxyInformers(t *testing.T) {
 	byObject := CacheByObject()
-	proxyLabels := labels.Set{"app.kubernetes.io/name": AuthProxyName}
+	proxyLabels := labels.Set{"app.kubernetes.io/part-of": "maas-consumer-portal"}
 	otherLabels := labels.Set{"app.kubernetes.io/name": "something-else"}
 	seen := map[string]bool{}
 	for object, config := range byObject {

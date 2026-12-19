@@ -705,12 +705,24 @@ One proxy runs one provider, so a tenant's portal uses one mode at a time. API
 and model traffic on the Gateway are unaffected: maas-controller's AuthPolicy
 keeps accepting API keys, OIDC JWTs and Kubernetes tokens together.
 
-When the default `AITenant` is ready, has a `status.gatewayRef`, has a sign-in
-mode, and does not set `spec.consumerPortal.enabled: false`, the controller
-applies `config/manifests/consumer-portal/base` (OIDC) or
+Every `AITenant` serves its own portal (RHAI-149713). When an `AITenant` is
+ready, has a `status.gatewayRef`, has a sign-in mode, and does not set
+`spec.consumerPortal.enabled: false`, the controller applies
+`config/manifests/consumer-portal/base` (OIDC) or
 `config/manifests/consumer-portal/openshift` (OpenShift, a kustomization over
-`base`) into `MaasTenantConfig.status.infraNamespace`: a ServiceAccount, Deployment,
-Service, and NetworkPolicy named `maas-consumer-portal-auth-proxy`. The proxy serves
+`base`) into `MaasTenantConfig.status.infraNamespace`. The default AITenant's objects
+keep the historical names (`maas-consumer-portal-auth-proxy` here); every
+other tenant appends its name, with the type segment before the tenant name
+(`...-creds-<tenant>`, `...-tls-<tenant>`, `...-redis-<tenant>`) and the portal
+HTTPRoute on its own short `maas-portal-route-` base, so no tenant name can
+reproduce another tenant's (or the default tenant's) object of the same kind.
+A name over 63 bytes is shortened with the `BoundedName` digest algorithm
+maas-controller uses, behind a doubled separator
+(`...-oauth-creds--<shortened tenant>-<digest>`): AITenant names never start
+with `-`, so no full-length name can equal a shortened one. For
+`tenant-b`, the ServiceAccount, Deployment, Service, and NetworkPolicy are
+named `maas-consumer-portal-auth-proxy-tenant-b`, the portal HTTPRoute
+`maas-portal-route-tenant-b`. The proxy serves
 TLS on port 4180 with a service-ca certificate, trusts
 `odh-trusted-ca-bundle` for the OIDC issuer, and accepts traffic only from the
 tenant Gateway and Authorino. Its OIDC callback is
@@ -744,7 +756,8 @@ used for the OIDC redirect URL and cookie domain, but HTTPRoute matching stays
 path-only.
 
 The same reconciliation creates the `maas-consumer-portal` and
-`maas-consumer-portal-oauth2` HTTPRoutes on the default Gateway, a
+`maas-consumer-portal-oauth2` HTTPRoutes (per-tenant names likewise) on the
+tenant's Gateway, a
 ReferenceGrant for the dashboard Service, backend TLS DestinationRules, and
 route-scoped AuthPolicies. The portal slice is applied only after
 `maas-portal` exists in the dashboard namespace, and readiness requires both
@@ -765,8 +778,12 @@ The redirect rule for the bare `/maas-portal` path and the
 `maas-consumer-portal-oauth2` route do not set them.
 
 In OIDC mode the proxy reads its client and cookie secrets from
-`maas-consumer-portal-auth-proxy-creds` in the same namespace. Until that Secret
-exists the controller does not apply the proxy.
+`maas-consumer-portal-auth-proxy-creds` (`-<tenant>` for non-default tenants)
+in the same namespace. Until that Secret exists the controller does not apply
+the proxy. The optional customer-provided Redis Secret follows the same
+per-tenant derivation (`maas-consumer-portal-auth-proxy-redis` for the default
+tenant, `maas-consumer-portal-auth-proxy-redis-<tenant>` for others); each
+tenant's portal reads the one in its own infrastructure namespace.
 
 In OpenShift mode the controller owns the whole sign-in client. It registers a
 cluster-scoped `OAuthClient` named `maas-consumer-portal-<AITenant name>` with
@@ -809,12 +826,12 @@ requests (a TokenReview has no email; browser sessions get the proxy's
 identify OpenShift users. Switching back to OIDC deletes the `OAuthClient` and
 its Secret.
 
-RBAC keeps the `oauthclients` grant to the portal's own client: `create` is
-unscoped (RBAC cannot scope create by name), while `get`, `update`, `patch`
-and `delete` are limited with `resourceNames` to
-`maas-consumer-portal-models-as-a-service`, the default tenant's client, and
-nothing lists or watches OAuthClients. Serving the portal for more tenants will
-need their client names added. Accepted risk: the OAuth client secret is stored
+RBAC grants the `oauthclients` verbs cluster-wide: every tenant gets its own
+client, and RBAC cannot scope `create` by name. Ownership is enforced by the
+controller, not RBAC: it only touches `OAuthClients` carrying its managed-by
+and portal-instance labels (another owner's client makes the portal fail
+closed with `OAuthClientConflict`), and nothing lists or watches OAuthClients.
+Accepted risk: the OAuth client secret is stored
 in the cluster-scoped `OAuthClient`, readable by anyone allowed to read
 OAuthClients, as for every OpenShift OAuth client.
 
@@ -824,6 +841,26 @@ cluster-scoped and the Secret lives in the infrastructure namespace, so neither
 the namespaced AITenant nor the `MaasTenantConfig` (another namespace) can own
 them. The cleanup finalizer and the managed-by and portal-instance labels
 remove them on teardown and on a switch back to OIDC instead.
+
+Tenants are isolated by name and by label: every object carries the
+`consumer-portal-instance` label (the `MaasTenantConfig`'s namespace), the
+proxy Deployment's selector, the Service selector and the NetworkPolicy
+pod selector all match on it, and teardown only deletes objects with this
+instance's label — one tenant's cleanup can never remove another's. Because
+the label is part of the Deployment's (immutable) selector, an upgrade from a
+pre-multi-tenant build recreates the default tenant's proxy Deployment once:
+the controller's apply of the widened selector fails, so the Deployment must
+be deleted and is re-created on the next reconcile. Each tenant's `spec.oidc`
+decides its own sign-in mode, so tenants on one cluster may mix OIDC and
+OpenShift sign-in.
+
+Signing in only identifies the user; it does not grant access to a tenant.
+What a user can see and use is decided by that tenant's subscriptions and auth
+policies (their owner users and groups), enforced by maas-api with the user's
+own token. In OpenShift mode any cluster user can sign in to any tenant's
+portal: a user named in none of the tenant's subscriptions sees an empty
+portal, and a subscription owned by `system:authenticated` is visible to every
+user who signs in.
 
 `ConsumerPortalProxyReady` is the portal's readiness signal: besides the proxy
 health reasons, `ClusterAuthUnsupported` and `OAuthClientConflict`, it reports
@@ -840,7 +877,7 @@ another namespace than its `MaasTenantConfig`, cleanup uses the
 `ai-gateway-controller.opendatahub.io/consumer-portal-cleanup` finalizer and
 deletes only objects labeled as managed by this controller.
 
-The portal follows the default AITenant's state:
+The portal follows its AITenant's state:
 
 | AITenant | Consumer portal |
 |----------|-----------------|

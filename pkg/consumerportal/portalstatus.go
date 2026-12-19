@@ -58,10 +58,10 @@ func (r *Reconciler) removePortalStatus(ctx context.Context, aitenant *unstructu
 	return r.patchPortalStatus(ctx, aitenant, nil)
 }
 
-// clearOrphanedPortalStatus removes the portal status and condition from the
-// default AITenant whose MaasTenantConfig (in configNamespace) no longer
-// exists. Teardown releases the finalizer even when its status cleanup fails,
-// so without this a deleted MaasTenantConfig could leave the AITenant
+// clearOrphanedPortalStatus removes the portal status and condition from any
+// AITenant whose MaasTenantConfig (in configNamespace) no longer exists.
+// Teardown releases the finalizer even when its status cleanup fails, so
+// without this a deleted MaasTenantConfig could leave the AITenant
 // advertising a removed portal.
 func (r *Reconciler) clearOrphanedPortalStatus(ctx context.Context, configNamespace string) error {
 	list := &unstructured.UnstructuredList{}
@@ -71,9 +71,6 @@ func (r *Reconciler) clearOrphanedPortalStatus(ctx context.Context, configNamesp
 	}
 	for i := range list.Items {
 		aitenant := &list.Items[i]
-		if aitenant.GetName() != tenant.DefaultAITenantName {
-			continue
-		}
 		if namespace, ok := tenant.ConfigNamespace(aitenant); !ok || namespace != configNamespace {
 			continue
 		}

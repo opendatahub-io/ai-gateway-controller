@@ -62,6 +62,10 @@ const (
 	testManifestPath     = "../../config/manifests/consumer-portal/base"
 )
 
+// defaultTestNames are the default AITenant's portal names, the ones every
+// test fixture deploys under.
+var defaultTestNames = portalNamesFor(tenant.DefaultAITenantName)
+
 func testScheme() *runtime.Scheme {
 	scheme := runtime.NewScheme()
 	_ = corev1.AddToScheme(scheme)
@@ -359,7 +363,10 @@ func managedProxyDeployment() *appsv1.Deployment {
 	return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
 		Name:      AuthProxyName,
 		Namespace: testInfraNamespace,
-		Labels:    map[string]string{tenant.LabelManagedBy: tenant.ManagedByAIGatewayController},
+		Labels: map[string]string{
+			tenant.LabelManagedBy: tenant.ManagedByAIGatewayController,
+			LabelPortalInstance:   testTenantNamespace,
+		},
 	}}
 }
 
@@ -1340,6 +1347,10 @@ func TestReconcileRemovesAuthProxyWhenNotWanted(t *testing.T) {
 	cases := map[string]struct {
 		mtc      *unstructured.Unstructured
 		aitenant *unstructured.Unstructured
+		// keepDeployment: the pre-existing proxy Deployment under the default
+		// tenant's name is not this tenant's object and must survive the
+		// teardown (RHAI-149713).
+		keepDeployment bool
 	}{
 		// No Authentication config in the fake cluster: no OpenShift OAuth
 		// server to fall back to.
@@ -1352,8 +1363,9 @@ func TestReconcileRemovesAuthProxyWhenNotWanted(t *testing.T) {
 			aitenant: newAITenant(aitenantOpts{issuer: testIssuer, portalDisabled: true}),
 		},
 		"non-default tenant": {
-			mtc:      withFinalizer(newMTC("team-a", testInfraNamespace)),
-			aitenant: newAITenant(aitenantOpts{issuer: testIssuer}),
+			mtc:            withFinalizer(newMTC("team-a", testInfraNamespace)),
+			aitenant:       newAITenant(aitenantOpts{issuer: testIssuer}),
+			keepDeployment: true,
 		},
 		// Once deployed, the dashboard Service's removal is the off-signal:
 		// the portal is torn down instead of left serving errors.
@@ -1373,7 +1385,11 @@ func TestReconcileRemovesAuthProxyWhenNotWanted(t *testing.T) {
 				t.Errorf("applied %v when the auth proxy is not wanted", rec.applied)
 			}
 			err := r.Client.Get(context.Background(), types.NamespacedName{Namespace: testInfraNamespace, Name: AuthProxyName}, &appsv1.Deployment{})
-			if !apierrors.IsNotFound(err) {
+			if tc.keepDeployment {
+				if err != nil {
+					t.Errorf("another tenant's auth proxy Deployment was deleted (err=%v)", err)
+				}
+			} else if !apierrors.IsNotFound(err) {
 				t.Errorf("auth proxy Deployment still exists (err=%v)", err)
 			}
 			if controllerutil.ContainsFinalizer(getMTC(t, r.Client), CleanupFinalizer) {
@@ -1408,7 +1424,7 @@ func TestCleanupLeavesUnmanagedObjects(t *testing.T) {
 	foreign.Labels = map[string]string{tenant.LabelManagedBy: "someone-else"}
 	r, _ := newReconciler(t, foreign)
 
-	if err := r.cleanup(context.Background(), testInfraNamespace, testInfraNamespace); err != nil {
+	if err := r.cleanup(context.Background(), testInfraNamespace, testInfraNamespace, defaultTestNames, true); err != nil {
 		t.Fatalf("cleanup: %v", err)
 	}
 	if err := r.Client.Get(context.Background(), types.NamespacedName{Namespace: testInfraNamespace, Name: AuthProxyName}, &appsv1.Deployment{}); err != nil {
@@ -1437,7 +1453,7 @@ func TestRoutesReadyRequiresAcceptedAndResolvedRoutes(t *testing.T) {
 				newRoute(PortalRouteName, tc.accepted, tc.resolved),
 				newRoute(OAuthRouteName, true, true),
 			)
-			ready, err := r.routesReady(context.Background(), testInfraNamespace)
+			ready, err := r.routesReady(context.Background(), testInfraNamespace, defaultTestNames)
 			if err != nil {
 				t.Fatalf("routesReady: %v", err)
 			}
@@ -1455,7 +1471,7 @@ func TestRoutesReadyTreatsMissingRouteAsNotReady(t *testing.T) {
 	r, _ := newReconciler(t,
 		newMTC(tenant.DefaultAITenantName, testInfraNamespace),
 	)
-	ready, err := r.routesReady(context.Background(), testInfraNamespace)
+	ready, err := r.routesReady(context.Background(), testInfraNamespace, defaultTestNames)
 	if err != nil {
 		t.Fatalf("routesReady: %v", err)
 	}
@@ -1489,7 +1505,7 @@ func TestRoutesReadyRejectsStaleGenerationConditions(t *testing.T) {
 	}
 	condition["observedGeneration"] = int64(1)
 	r, _ := newReconciler(t, route)
-	ready, err := r.routesReady(context.Background(), testInfraNamespace)
+	ready, err := r.routesReady(context.Background(), testInfraNamespace, defaultTestNames)
 	if err != nil {
 		t.Fatalf("routesReady: %v", err)
 	}
@@ -1510,7 +1526,7 @@ func TestCleanupKeepsOtherPortalInstances(t *testing.T) {
 		LabelPortalInstance:         "other-tenant",
 	})
 	r, _ := newReconciler(t, ours, theirs)
-	if err := r.cleanup(context.Background(), testInfraNamespace, testInfraNamespace); err != nil {
+	if err := r.cleanup(context.Background(), testInfraNamespace, testInfraNamespace, defaultTestNames, true); err != nil {
 		t.Fatalf("cleanup: %v", err)
 	}
 	current := &unstructured.Unstructured{}
@@ -1633,7 +1649,7 @@ func TestCleanupDeletesManagedConsumerPortalObjects(t *testing.T) {
 	}
 	r, _ := newReconciler(t, objects...)
 
-	if err := r.cleanup(context.Background(), testInfraNamespace, testInfraNamespace); err != nil {
+	if err := r.cleanup(context.Background(), testInfraNamespace, testInfraNamespace, defaultTestNames, true); err != nil {
 		t.Fatalf("cleanup: %v", err)
 	}
 	for _, object := range objects[:len(objects)-1] {
@@ -1657,16 +1673,19 @@ func TestCleanupDeletesManagedConsumerPortalObjects(t *testing.T) {
 	}
 }
 
-func TestMaasTenantConfigForAITenantOnlyMapsDefaultTenant(t *testing.T) {
+func TestMaasTenantConfigForAITenantMapsEveryTenant(t *testing.T) {
 	r := &Reconciler{}
 	if reqs := r.maasTenantConfigForAITenant(context.Background(), newAITenant(aitenantOpts{})); len(reqs) != 1 ||
 		reqs[0].Namespace != testTenantNamespace || reqs[0].Name != tenant.MaasTenantConfigInstanceName {
 		t.Errorf("default AITenant mapped to %v", reqs)
 	}
+	// Every AITenant maps to the MaasTenantConfig in its own tenant
+	// namespace (RHAI-149713), not just the default tenant.
 	other := newAITenant(aitenantOpts{})
 	other.SetName("team-a")
-	if reqs := r.maasTenantConfigForAITenant(context.Background(), other); len(reqs) != 0 {
-		t.Errorf("non-default AITenant mapped to %v", reqs)
+	if reqs := r.maasTenantConfigForAITenant(context.Background(), other); len(reqs) != 1 ||
+		reqs[0].Namespace != testTenantNamespace || reqs[0].Name != tenant.MaasTenantConfigInstanceName {
+		t.Errorf("team-a AITenant mapped to %v", reqs)
 	}
 }
 
@@ -1808,22 +1827,44 @@ func TestMaasTenantConfigForDSCIEnqueuesAllConfigs(t *testing.T) {
 	}
 }
 
-func TestMaasTenantConfigForPortalRouteFiltersNamesAndNamespace(t *testing.T) {
+func TestMaasTenantConfigForPortalRouteFiltersManagedAndNamespace(t *testing.T) {
 	r, _ := newReconciler(t, newMTC(tenant.DefaultAITenantName, testInfraNamespace))
-	route := newConsumerPortalObject(gvkHTTPRoute, PortalRouteName, testInfraNamespace, false)
+	route := newConsumerPortalObject(gvkHTTPRoute, PortalRouteName, testInfraNamespace, true)
 
 	if reqs := r.maasTenantConfigForPortalRoute(context.Background(), route); len(reqs) != 1 {
 		t.Fatalf("portal route mapped to %v, want the MaasTenantConfig", reqs)
 	}
+	// Any managed route in the infra namespace is one of ours, whatever its
+	// name (per-tenant route names, RHAI-149713)...
 	otherName := route.DeepCopy()
-	otherName.SetName("other-route")
-	if reqs := r.maasTenantConfigForPortalRoute(context.Background(), otherName); len(reqs) != 0 {
-		t.Errorf("other route name mapped to %v", reqs)
+	otherName.SetName("maas-consumer-portal-team-a")
+	if reqs := r.maasTenantConfigForPortalRoute(context.Background(), otherName); len(reqs) != 1 {
+		t.Errorf("managed route with another tenant's name mapped to %v", reqs)
 	}
+	// ...but an unmanaged route never maps, even with a portal-like name.
+	unmanaged := newConsumerPortalObject(gvkHTTPRoute, PortalRouteName, testInfraNamespace, false)
+	if reqs := r.maasTenantConfigForPortalRoute(context.Background(), unmanaged); len(reqs) != 0 {
+		t.Errorf("unmanaged route mapped to %v", reqs)
+	}
+	// The instance label is authoritative: the event maps to the config it
+	// names even from a foreign namespace (only this controller sets the
+	// label, and it puts the object in the tenant's infrastructure
+	// namespace; a stray namespace cannot make it some other tenant's).
 	otherNamespace := route.DeepCopy()
 	otherNamespace.SetNamespace("other-namespace")
-	if reqs := r.maasTenantConfigForPortalRoute(context.Background(), otherNamespace); len(reqs) != 0 {
-		t.Errorf("route in a foreign namespace mapped to %v", reqs)
+	if reqs := r.maasTenantConfigForPortalRoute(context.Background(), otherNamespace); len(reqs) != 1 {
+		t.Errorf("managed route in a foreign namespace mapped to %v, want its config", reqs)
+	}
+	// A managed route without the instance label (none this controller
+	// renders) falls back to the namespace mapping: nothing in a foreign
+	// namespace.
+	labelless := route.DeepCopy()
+	labels := labelless.GetLabels()
+	delete(labels, LabelPortalInstance)
+	labelless.SetLabels(labels)
+	labelless.SetNamespace("other-namespace")
+	if reqs := r.maasTenantConfigForPortalRoute(context.Background(), labelless); len(reqs) != 0 {
+		t.Errorf("label-less route in a foreign namespace mapped to %v", reqs)
 	}
 }
 
@@ -1943,10 +1984,26 @@ func TestReconcileWaitsForTenantClientSecret(t *testing.T) {
 func TestCleanupDeletesOnlyManagedCredentials(t *testing.T) {
 	managed := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 		Name: CredentialsSecretName, Namespace: testInfraNamespace,
-		Labels: map[string]string{tenant.LabelManagedBy: tenant.ManagedByAIGatewayController},
+		Labels: map[string]string{
+			tenant.LabelManagedBy: tenant.ManagedByAIGatewayController,
+			LabelPortalInstance:   testInfraNamespace,
+		},
 	}}
-	r, _ := newReconciler(t, managed)
-	if err := r.cleanup(context.Background(), testInfraNamespace, testInfraNamespace); err != nil {
+	// A Secret carrying another instance's label survives this instance's
+	// teardown even under the same name (per-tenant names make that
+	// impossible in practice; the check holds regardless).
+	foreignInstance := managed.DeepCopy()
+	foreignInstance.Labels[LabelPortalInstance] = "some-other-tenant"
+	r, _ := newReconciler(t, foreignInstance)
+	if err := r.cleanup(context.Background(), testInfraNamespace, testInfraNamespace, defaultTestNames, true); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if err := r.Client.Get(context.Background(), types.NamespacedName{Namespace: testInfraNamespace, Name: CredentialsSecretName}, &corev1.Secret{}); err != nil {
+		t.Errorf("another instance's credentials Secret was deleted: %v", err)
+	}
+	// This instance's own managed Secret is removed.
+	r, _ = newReconciler(t, managed)
+	if err := r.cleanup(context.Background(), testInfraNamespace, testInfraNamespace, defaultTestNames, true); err != nil {
 		t.Fatalf("cleanup: %v", err)
 	}
 	if err := r.Client.Get(context.Background(), types.NamespacedName{Namespace: testInfraNamespace, Name: CredentialsSecretName}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
@@ -1954,7 +2011,7 @@ func TestCleanupDeletesOnlyManagedCredentials(t *testing.T) {
 	}
 
 	r, _ = newReconciler(t, adminCredentialsSecret())
-	if err := r.cleanup(context.Background(), testInfraNamespace, testInfraNamespace); err != nil {
+	if err := r.cleanup(context.Background(), testInfraNamespace, testInfraNamespace, defaultTestNames, true); err != nil {
 		t.Fatalf("cleanup: %v", err)
 	}
 	if err := r.Client.Get(context.Background(), types.NamespacedName{Namespace: testInfraNamespace, Name: CredentialsSecretName}, &corev1.Secret{}); err != nil {
@@ -1987,7 +2044,10 @@ func crashLoopingProxyPod(terminationMessage string) *corev1.Pod {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      AuthProxyName + "-abc123",
 			Namespace: testInfraNamespace,
-			Labels:    map[string]string{"app.kubernetes.io/name": AuthProxyName},
+			Labels: map[string]string{
+				"app.kubernetes.io/name": AuthProxyName,
+				LabelPortalInstance:      testTenantNamespace,
+			},
 		},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "kube-auth-proxy"}}},
 		Status: corev1.PodStatus{
@@ -2571,5 +2631,123 @@ func TestDisableReleasesFinalizerWhenConditionRemovalFails(t *testing.T) {
 	}
 	if controllerutil.ContainsFinalizer(updatedMTC, CleanupFinalizer) {
 		t.Fatal("finalizer release was not persisted when condition removal failed")
+	}
+}
+
+// TestCleanupDeletesLegacyUnlabeledSecret pins the upgrade path: a Secret
+// this controller built before the instance label existed (managed-by, no
+// instance label) is still removed, while another instance's Secret survives.
+func TestCleanupDeletesLegacyUnlabeledSecret(t *testing.T) {
+	legacy := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: CredentialsSecretName, Namespace: testInfraNamespace,
+		Labels: map[string]string{tenant.LabelManagedBy: tenant.ManagedByAIGatewayController},
+	}}
+	r, _ := newReconciler(t, legacy)
+	if err := r.cleanup(context.Background(), testInfraNamespace, testInfraNamespace, defaultTestNames, true); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if err := r.Client.Get(context.Background(),
+		types.NamespacedName{Namespace: testInfraNamespace, Name: CredentialsSecretName}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Errorf("legacy controller-built Secret was not deleted (err=%v)", err)
+	}
+}
+
+// TestPortalNamesForMTCUsesAnnotationWhenOwnerIsGone covers teardown of a
+// MaasTenantConfig whose AITenant was deleted and whose tenant-name label is
+// missing: the owning annotation still names the tenant whose objects must go.
+func TestPortalNamesForMTCUsesAnnotationWhenOwnerIsGone(t *testing.T) {
+	for name, label := range map[string]string{"label removed": "", "label changed": "someone-else"} {
+		t.Run(name, func(t *testing.T) {
+			mtc := newMTC("team-b", testInfraNamespace)
+			// GetLabels returns a copy: write the edited map back.
+			labels := mtc.GetLabels()
+			delete(labels, tenant.LabelTenantName)
+			if label != "" {
+				labels[tenant.LabelTenantName] = label
+			}
+			mtc.SetLabels(labels)
+			// No AITenant exists: resolveOwnedAITenant returns nil.
+			r, _ := newReconciler(t, mtc)
+			names, ownsLegacy := r.portalNamesForMTC(context.Background(), mtc)
+			if names != portalNamesFor("team-b") {
+				t.Errorf("portalNamesForMTC = %+v, want team-b's names", names)
+			}
+			if ownsLegacy {
+				t.Error("a non-default config must not own the default tenant's legacy Secrets")
+			}
+		})
+	}
+}
+
+// legacyDefaultSecret is a generated Secret from before the instance label:
+// managed by this controller, no consumer-portal-instance label.
+func legacyDefaultSecret(name string) *corev1.Secret {
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: name, Namespace: testInfraNamespace,
+		Labels: map[string]string{tenant.LabelManagedBy: tenant.ManagedByAIGatewayController},
+	}}
+}
+
+// TestFallbackConfigLeavesDefaultLegacySecrets covers a non-default config
+// that lost both its owning annotation and its tenant-name label: teardown
+// falls back to the default tenant's names, but must not delete the default
+// tenant's pre-upgrade Secrets, which carry no instance label to prove whose
+// they are.
+func TestFallbackConfigLeavesDefaultLegacySecrets(t *testing.T) {
+	mtc := newMTC("team-c", testInfraNamespace)
+	mtc.SetNamespace("ai-tenant-team-c")
+	mtc.SetAnnotations(nil)
+	mtc.SetLabels(map[string]string{tenant.LabelManagedByAITenant: "true"})
+	r, _ := newReconciler(t, mtc,
+		legacyDefaultSecret(CredentialsSecretName), legacyDefaultSecret(OAuthCredentialsSecretName))
+
+	names, ownsLegacy := r.portalNamesForMTC(context.Background(), mtc)
+	if names != defaultTestNames || ownsLegacy {
+		t.Fatalf("portalNamesForMTC = (%+v, %t), want the default names via fallback, not owning", names, ownsLegacy)
+	}
+	if err := r.cleanup(context.Background(), mtc.GetNamespace(), testInfraNamespace, names, ownsLegacy); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+	if err := r.cleanupOpenShiftMode(context.Background(), mtc, testInfraNamespace); err != nil {
+		t.Fatalf("cleanupOpenShiftMode: %v", err)
+	}
+	for _, secret := range []string{CredentialsSecretName, OAuthCredentialsSecretName} {
+		if err := r.Client.Get(context.Background(),
+			types.NamespacedName{Namespace: testInfraNamespace, Name: secret}, &corev1.Secret{}); err != nil {
+			t.Errorf("default tenant's legacy Secret %s was deleted by another tenant's teardown (err=%v)", secret, err)
+		}
+	}
+}
+
+// TestDefaultConfigOwnsLegacySecrets: the default tenant's own config, resolved
+// through its AITenant or (once the AITenant is gone) its owning annotation,
+// still removes its pre-upgrade Secrets.
+func TestDefaultConfigOwnsLegacySecrets(t *testing.T) {
+	for name, withAITenant := range map[string]bool{"owner present": true, "owner gone": false} {
+		t.Run(name, func(t *testing.T) {
+			mtc := newMTC(tenant.DefaultAITenantName, testInfraNamespace)
+			objects := []client.Object{mtc,
+				legacyDefaultSecret(CredentialsSecretName), legacyDefaultSecret(OAuthCredentialsSecretName)}
+			if withAITenant {
+				objects = append(objects, newAITenant(aitenantOpts{issuer: testIssuer}))
+			}
+			r, _ := newReconciler(t, objects...)
+			names, ownsLegacy := r.portalNamesForMTC(context.Background(), mtc)
+			if names != defaultTestNames || !ownsLegacy {
+				t.Fatalf("portalNamesForMTC = (%+v, %t), want the default names, owning", names, ownsLegacy)
+			}
+			if err := r.cleanup(context.Background(), mtc.GetNamespace(), testInfraNamespace, names, ownsLegacy); err != nil {
+				t.Fatalf("cleanup: %v", err)
+			}
+			if err := r.cleanupOpenShiftMode(context.Background(), mtc, testInfraNamespace); err != nil {
+				t.Fatalf("cleanupOpenShiftMode: %v", err)
+			}
+			for _, secret := range []string{CredentialsSecretName, OAuthCredentialsSecretName} {
+				if err := r.Client.Get(context.Background(),
+					types.NamespacedName{Namespace: testInfraNamespace, Name: secret}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+					t.Errorf("legacy Secret %s was not deleted (err=%v)", secret, err)
+				}
+			}
+		})
 	}
 }

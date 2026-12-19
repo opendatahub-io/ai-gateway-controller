@@ -110,12 +110,14 @@ func TestDefaultSplitsOpenShiftRBAC(t *testing.T) {
 	if granted := openShiftRuleKeys(*main); len(granted) != 0 {
 		t.Errorf("main ClusterRole grants OpenShift-only rules %v; they belong in %s", granted, ocpRoleName)
 	}
-	// The ocp role grants exactly the OpenShift-only rules the main role had
-	// before the split, with their verbs and resourceName scoping intact.
+	// The ocp role grants the OpenShift-only rules the main role had before
+	// the split, with the oauthclients grant widened for the per-tenant
+	// portal clients (RHAI-149713): every tenant gets its own OAuthClient,
+	// RBAC cannot scope create by name, and the controller enforces
+	// ownership by labels instead of resourceNames.
 	want := []string{
 		"[route.openshift.io] [routes] [get list] []",
-		"[oauth.openshift.io] [oauthclients] [create] []",
-		"[oauth.openshift.io] [oauthclients] [get update patch delete] [maas-consumer-portal-models-as-a-service]",
+		"[oauth.openshift.io] [oauthclients] [create get update patch delete] []",
 		"[config.openshift.io] [authentications] [get list watch] []",
 	}
 	granted := openShiftRuleKeys(*ocp)
