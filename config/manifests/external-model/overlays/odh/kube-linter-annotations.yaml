@@ -1,0 +1,22 @@
+# kube-linter object-scoped suppressions for this overlay
+#
+# Applied as targeted patches in kustomization.yaml (not as multi-doc SMP
+# resources — those hit duplicate resid in this composition). Deployments /
+# named Services use per-key JSON6902; metrics Service + CRBs use inline
+# strategic-merge so existing annotations merge instead of being replaced.
+# Kept in the controller-owned overlay so `make get-manifests` cannot wipe
+# them from vendored praxis-extproc/.
+#
+# Classes (re-arm = delete the matching patch ops in kustomization.yaml):
+#   - use-namespace on ExtProc Deployments/Services: runtime PostRender/Rename
+#   - mutable-tag on ExtProc Deployments: vendor-pin / RELATED_IMAGE follow-up
+#   - sa-subject-exists on metrics-auth CRB: runtime Rename of ExtProc SA subject
+#   - sa-subject-exists on metrics-reader CRB: RHOAI-only monitoring SA; ODH
+#     uses a different monitoring subject
+#
+# Annotation values must not embed PostRender substitution tokens (image ref /
+# gateway-namespace placeholder); those replace globally, including rationale text.
+#
+# Follow-ups for PR description:
+#   - digest-pin via AIGO/params for controller image placeholder
+#   - vendor-pin for ExtProc mutable image tag

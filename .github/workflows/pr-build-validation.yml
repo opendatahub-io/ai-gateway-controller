@@ -1,0 +1,294 @@
+name: PR Build Validation
+
+# Simulates the ODH Konflux PR build for this repository:
+#   .tekton/odh-ai-gateway-controller-pull-request.yaml
+#   Dockerfile, path-context ".", image quay.io/opendatahub/odh-ai-gateway-controller
+#
+# Does not replace existing CI (unit/envtest/verify-manifests/api-contract/
+# kube-linter). Those stay authoritative for their surfaces; this workflow
+# proves the image Konflux builds and the RELATED_IMAGE wiring through a
+# pinned ai-gateway-operator.
+#
+# Required status check: "Build Validation Summary" only.
+
+on:
+  pull_request:
+    branches: [main, stable, rhoai]
+    types: [opened, synchronize, reopened, edited]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+
+env:
+  IMAGE: quay.io/opendatahub/odh-ai-gateway-controller:pr-validation
+  OPERATOR_IMAGE: quay.io/opendatahub/odh-ai-gateway-operator:pr-validation-pin
+  # Full commit of opendatahub-io/ai-gateway-operator. Bump deliberately.
+  OPERATOR_REF: 09263d623043a5557bcf308326029bfa53f0b793
+  # Match Konflux PR default build-platforms (linux/x86_64 → amd64 spelling).
+  PLATFORM: linux/amd64
+  SIM_KIND_VERSION: '0.27.0'
+  SIM_KIND_SHA256: 'a6875aaea358acf0ac07786b1a6755d08fd640f4c79b7a2e46681cc13f49a04b'
+
+jobs:
+  check-relevant-changes:
+    name: Check Relevant Changes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      relevant: ${{ steps.decide.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Evaluate path relevance
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          # Build inputs for Dockerfile + operator Kind smoke. Path-context is
+          # ".", but treating every file as relevant would make the gate
+          # decorative; match the COPY tree and simulator artifacts instead.
+          # No PR-title / label bypass.
+          RELEVANT='^(cmd/|api/|pkg/|config/(manifests|self|crd)/|hack/scripts/(get-manifests|validate-build)\.sh$|hack/pr-testing/|\.tekton/|Dockerfile(\.konflux)?$|\.dockerignore$|go\.(mod|sum)$|Makefile$|tools\.mk$|\.github/workflows/pr-build-validation\.yml$)'
+          if [ -z "$RELEVANT" ]; then
+            echo "❌ RELEVANT must be set" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed_file=$(mktemp)
+          trap 'rm -f "$changed_file"' EXIT
+          git diff --no-renames --name-only -z "origin/${BASE_REF}...HEAD" > "$changed_file" || exit 1
+          relevant=false
+          status=0
+          grep -Ezq -- "$RELEVANT" "$changed_file" || status=$?
+          case "$status" in
+            0) relevant=true ;;
+            1) relevant=false ;;
+            *) echo "❌ relevance check failed (grep status $status)" >&2; exit 1 ;;
+          esac
+          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+          echo "Path relevance: $relevant"
+
+  hermetic-preflight:
+    name: Hermetic Build Preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    needs: check-relevant-changes
+    if: needs.check-relevant-changes.outputs.relevant == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read builder Go version from Dockerfile
+        id: builder
+        run: |
+          set -euo pipefail
+          version="$(./hack/scripts/validate-build.sh builder-go)"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "Builder Go ${version}"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.builder.outputs.version }}
+          cache: false
+
+      - name: Prove ./cmd/manager builds offline
+        env:
+          GOTOOLCHAIN: local
+          BUILDER_GO_VERSION: ${{ steps.builder.outputs.version }}
+        run: |
+          set -euo pipefail
+          actual="$(go env GOVERSION)"
+          echo "runner toolchain: ${actual}"
+          if [ "$actual" != "go${BUILDER_GO_VERSION}" ] && [ "$actual" != "go${BUILDER_GO_VERSION}.0" ]; then
+            # Accept go1.27 / go1.27.0 style mismatch only when major.minor match.
+            short="${actual#go}"
+            case "$short" in
+              "${BUILDER_GO_VERSION}"|"${BUILDER_GO_VERSION}".*) ;;
+              *)
+                echo "::error::runner toolchain ${actual} does not match builder ${BUILDER_GO_VERSION}"
+                exit 1
+                ;;
+            esac
+          fi
+          ./hack/scripts/validate-build.sh hermetic
+
+  image-validation:
+    name: Build Container Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    needs: [check-relevant-changes, hermetic-preflight]
+    if: |
+      always() &&
+      needs.check-relevant-changes.outputs.relevant == 'true' &&
+      needs.hermetic-preflight.result == 'success'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Build and inspect the ODH Dockerfile image
+        env:
+          IMAGE: ${{ env.IMAGE }}
+        run: |
+          set -euo pipefail
+          chmod +x ./hack/scripts/validate-build.sh
+          ./hack/scripts/validate-build.sh image
+
+      - name: Save image artifact
+        run: |
+          set -euo pipefail
+          docker save "${IMAGE}" | gzip > /tmp/aigc-image.tar.gz
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aigc-pr-image
+          path: /tmp/aigc-image.tar.gz
+          retention-days: 1
+
+  operator-kind-smoke:
+    name: Operator Kind Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    needs: [check-relevant-changes, image-validation]
+    if: |
+      always() &&
+      needs.check-relevant-changes.outputs.relevant == 'true' &&
+      needs.image-validation.result == 'success'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: aigc-pr-image
+          path: /tmp
+
+      - name: Load controller image
+        run: |
+          set -euo pipefail
+          gunzip -c /tmp/aigc-image.tar.gz | docker load
+          docker image inspect "${IMAGE}"
+
+      - name: Install Kind
+        env:
+          SIM_KIND_VERSION: ${{ env.SIM_KIND_VERSION }}
+          SIM_KIND_SHA256: ${{ env.SIM_KIND_SHA256 }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/kind \
+            "https://github.com/kubernetes-sigs/kind/releases/download/v${SIM_KIND_VERSION}/kind-linux-amd64"
+          printf '%s  %s\n' "$SIM_KIND_SHA256" /tmp/kind | sha256sum --check --strict
+          sudo install -m 0755 /tmp/kind /usr/local/bin/kind
+          kind version
+
+      - name: Install kustomize (for make deploy)
+        env:
+          SIM_KUSTOMIZE_VERSION: '5.8.1'
+          SIM_KUSTOMIZE_SHA256: '029a7f0f4e1932c52a0476cf02a0fd855c0bb85694b82c338fc648dcb53a819d'
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/kustomize.tar.gz \
+            "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${SIM_KUSTOMIZE_VERSION}/kustomize_v${SIM_KUSTOMIZE_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$SIM_KUSTOMIZE_SHA256" /tmp/kustomize.tar.gz | sha256sum --check --strict
+          tar -xzf /tmp/kustomize.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/kustomize /usr/local/bin/kustomize
+          kustomize version
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          # Operator pin's go.mod; only needed if make deploy falls back to go run.
+          go-version: '1.27'
+          cache: false
+
+      - name: Run operator Kind smoke
+        env:
+          IMAGE: ${{ env.IMAGE }}
+          OPERATOR_IMAGE: ${{ env.OPERATOR_IMAGE }}
+          OPERATOR_REF: ${{ env.OPERATOR_REF }}
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          chmod +x ./hack/scripts/validate-build.sh
+          ./hack/scripts/validate-build.sh operator-smoke
+
+  summary:
+    name: Build Validation Summary
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    if: always()
+    needs:
+      - check-relevant-changes
+      - hermetic-preflight
+      - image-validation
+      - operator-kind-smoke
+    steps:
+      - name: Aggregate results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$NEEDS"
+          gate=$(jq -r '."check-relevant-changes".result' <<< "$NEEDS")
+          if [ "$gate" != "success" ]; then
+            echo "❌ check-relevant-changes result was '$gate'"
+            exit 1
+          fi
+          relevant=$(jq -r '."check-relevant-changes".outputs.relevant' <<< "$NEEDS")
+          if [ "$relevant" = "false" ]; then
+            bad=$(jq -r 'to_entries[]
+              | select(.key != "check-relevant-changes" and .key != "summary")
+              | select(.value.result != "skipped")
+              | "\(.key)=\(.value.result)"' <<< "$NEEDS")
+            if [ -n "$bad" ]; then
+              echo "❌ out-of-scope run leaked non-skipped jobs:"
+              echo "$bad"
+              exit 1
+            fi
+            echo "✅ Out of scope — validation jobs correctly skipped"
+            exit 0
+          fi
+          bad=$(jq -r 'to_entries[]
+            | select(.key != "check-relevant-changes" and .key != "summary")
+            | select(.value.result != "success")
+            | "\(.key)=\(.value.result)"' <<< "$NEEDS")
+          if [ -n "$bad" ]; then
+            echo "❌ validation failed or skipped unexpectedly:"
+            echo "$bad"
+            exit 1
+          fi
+          echo "✅ All build validation jobs succeeded"

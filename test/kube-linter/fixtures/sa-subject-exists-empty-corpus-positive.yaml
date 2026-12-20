@@ -1,0 +1,16 @@
+# sa-subject-exists positive control: must FIRE (1 finding).
+# Binding subject with no ServiceAccount manifests in the corpus at all —
+# the per-subject search must fail (empty corpus is not a skip).
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rb-no-sa-in-corpus
+  namespace: team-a
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: some-role
+subjects:
+  - kind: ServiceAccount
+    name: worker
