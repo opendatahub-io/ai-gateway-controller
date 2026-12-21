@@ -7,7 +7,7 @@ require (
 	github.com/go-openapi/testify/v2 v2.8.2
 	github.com/google/cel-go v0.29.2
 	github.com/gowebpki/jcs v1.0.2
-	github.com/open-policy-agent/opa v1.23.0
+	github.com/open-policy-agent/opa v1.23.2
 	github.com/stretchr/testify v1.12.1
 	k8s.io/api v0.37.0
 	k8s.io/apiextensions-apiserver v0.37.0
