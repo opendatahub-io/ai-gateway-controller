@@ -178,15 +178,13 @@ func main() {
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme: clientgoscheme.Scheme,
 		// Unstructured: true keeps existing AIGC readers working. DisableFor
-		// matches praxis ClientOptions for owned children and referenced
-		// Secret/SA: Ready/ownership Gets must not trust a possibly scoped
-		// informer (see managerCacheByObject).
+		// covers praxis-needed live reads for Secret/SA (metadata-only
+		// informers) and Deployment/Service (Ready/ownership).
 		Client: client.Options{Cache: &client.CacheOptions{
 			Unstructured: true,
 			DisableFor: []client.Object{
 				&corev1.Secret{},
 				&corev1.ServiceAccount{},
-				&corev1.ConfigMap{},
 				&appsv1.Deployment{},
 				&corev1.Service{},
 			},
@@ -288,12 +286,15 @@ func main() {
 
 // managerCacheByObject merges this controller's cache scopes with the
 // metadata transforms praxis core needs for its cluster-wide Secret and
-// ServiceAccount watches. Deployments are unscoped so that praxis core can
-// watch for them.
+// ServiceAccount watches. Deployments drop the consumer-portal label
+// selector so praxis-owned Deployments remain visible, but keep
+// TransformStripManagedFields so the wider watch does not retain unused
+// managed fields across the cluster.
 func managerCacheByObject() map[client.Object]cache.ByObject {
 	byObject := make(map[client.Object]cache.ByObject, 4)
 	for obj, cfg := range consumerportal.CacheByObject() {
 		if _, isDeploy := obj.(*appsv1.Deployment); isDeploy {
+			byObject[obj] = cache.ByObject{Transform: cache.TransformStripManagedFields()}
 			continue
 		}
 		byObject[obj] = cfg

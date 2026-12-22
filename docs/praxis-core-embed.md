@@ -11,7 +11,7 @@ binary. Upstream contract:
 | --- | --- |
 | `praxis.io` `Proxy` + `Policy` APIs | `aigateway.praxis.io` Tenant / AIGateway facade |
 | `pkg/controller/praxis` via `AddToScheme` + `AddToManager` | Wiring Proxies to models / routes (later) |
-| Per-tenant `Proxy` (`tenant-praxis[-id]`; `static_response` until wiring) | Install-time image plumbing (digest hard-coded for now) |
+| Per-tenant `Proxy` (`tenant-praxis` in the MTC namespace; `static_response` until wiring) | Install-time image plumbing (digest hard-coded for now) |
 
 Pin (pseudo-version in `go.mod`):
 
@@ -45,7 +45,8 @@ Instead `managerCacheByObject()`:
 
 1. Keeps consumer-portal **Pod** label scoping
 2. **Drops** portal **Deployment** label scoping so praxis-owned Deployments
-   remain visible on the shared informer
+   remain visible, but keeps `TransformStripManagedFields` on that wider
+   Deployment watch
 3. Installs Secret annotation/managedFields stripping and ServiceAccount
    managedFields stripping for the cluster-wide metadata watches praxis
    registers

@@ -27,28 +27,29 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	praxisv1alpha1 "github.com/praxis-proxy/gateway-controller/api/praxis/v1alpha1"
 )
 
 const (
-	// tenantPraxisProxyBase names the per-tenant praxis.io Proxy this
-	// controller owns. Suffixed with IdentifierFor via ResourceName.
-	tenantPraxisProxyBase = "tenant-praxis"
+	// tenantPraxisProxyName is the fixed Proxy object name in each tenant
+	// (MaasTenantConfig) namespace.
+	tenantPraxisProxyName = "tenant-praxis"
 
 	// tenantPraxisListenerName is also the Service/container port name (≤15).
 	tenantPraxisListenerName = "http"
 
-	// tenantPraxisImage is the digest-pinned Praxis runtime until install-time
-	// image plumbing lands. Matches gateway-controller
-	// pkg/controller/aigateway.DefaultImage.
-	tenantPraxisImage = "ghcr.io/praxis-proxy/praxis@sha256:02a5e7f8b7999516e5311cb80deb40b43dd30ef98e0a1a8c92d6d6fdd15ace2b"
+	// tenantPraxisImage is the digest-pinned Praxis AI runtime until
+	// install-time image plumbing lands. Tag equivalent:
+	// ghcr.io/praxis-proxy/ai:0.15.1-experimental.
+	tenantPraxisImage = "ghcr.io/praxis-proxy/ai@sha256:9fbf0e31c87e678f27291ca028b264f01b7f06f4bd4c258a2004ab85f262aa4f"
 )
 
-// TenantPraxisProxyName is the Proxy object name for a tenant identifier.
-func TenantPraxisProxyName(tenantID string) string {
-	return ResourceName(tenantPraxisProxyBase, tenantID)
+// TenantPraxisProxyName is the Proxy object name in a tenant namespace.
+func TenantPraxisProxyName() string {
+	return tenantPraxisProxyName
 }
 
 // ensureTenantPraxisProxy creates or updates the per-tenant praxis.io Proxy
@@ -57,7 +58,7 @@ func TenantPraxisProxyName(tenantID string) string {
 // materialize Deployment/Service from it. Does not wait on Gateway/AITenant
 // readiness beyond a resolvable owning AITenant (caller gates that).
 func (r *Reconciler) ensureTenantPraxisProxy(ctx context.Context, log logr.Logger, mtc *unstructured.Unstructured, tenantID string) error {
-	name := TenantPraxisProxyName(tenantID)
+	name := TenantPraxisProxyName()
 	ns := mtc.GetNamespace()
 
 	existing := &praxisv1alpha1.Proxy{}
@@ -80,9 +81,9 @@ func (r *Reconciler) ensureTenantPraxisProxy(ctx context.Context, log logr.Logge
 			proxy.Labels = map[string]string{}
 		}
 		maps.Copy(proxy.Labels, map[string]string{
-			LabelManagedBy:              ManagedByAIGatewayController,
-			LabelTenantInstance:         tenantInstanceLabel(tenantID),
-			"app.kubernetes.io/name":     tenantPraxisProxyBase,
+			LabelManagedBy:               ManagedByAIGatewayController,
+			LabelTenantInstance:          tenantInstanceLabel(tenantID),
+			"app.kubernetes.io/name":     tenantPraxisProxyName,
 			"app.kubernetes.io/instance": name,
 		})
 		replicas := int32(1)
@@ -101,13 +102,13 @@ func (r *Reconciler) ensureTenantPraxisProxy(ctx context.Context, log logr.Logge
 // deleteTenantPraxisProxy removes the controller-managed per-tenant Proxy in
 // the tenant (MaasTenantConfig) namespace, if present. Praxis core then
 // garbage-collects the owned Deployment/Service.
-func (r *Reconciler) deleteTenantPraxisProxy(ctx context.Context, tenantID, tenantNamespace string) error {
+func (r *Reconciler) deleteTenantPraxisProxy(ctx context.Context, tenantNamespace string) error {
 	if tenantNamespace == "" {
 		return nil
 	}
 	proxy := &praxisv1alpha1.Proxy{}
-	key := types.NamespacedName{Name: TenantPraxisProxyName(tenantID), Namespace: tenantNamespace}
-	if err := r.Client.Get(ctx, key, proxy); err != nil {
+	key := types.NamespacedName{Name: TenantPraxisProxyName(), Namespace: tenantNamespace}
+	if err := r.APIReader.Get(ctx, key, proxy); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
 		}
@@ -116,7 +117,7 @@ func (r *Reconciler) deleteTenantPraxisProxy(ctx context.Context, tenantID, tena
 	if !isManagedTenantPraxisProxy(proxy) {
 		return nil
 	}
-	if err := r.Client.Delete(ctx, proxy); err != nil && !apierrors.IsNotFound(err) {
+	if err := client.IgnoreNotFound(r.deleteWithUIDPrecondition(ctx, proxy)); err != nil {
 		return fmt.Errorf("delete proxy %s: %w", key, err)
 	}
 	return nil
