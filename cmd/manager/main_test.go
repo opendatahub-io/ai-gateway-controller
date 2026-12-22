@@ -18,12 +18,18 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+
+	"github.com/opendatahub-io/ai-gateway-controller/pkg/consumerportal"
 )
 
 const wantFallbackImage = "quay.io/opendatahub/odh-praxis-extproc@sha256:6beb7981e3d126b038e7d5a7fb52ba16fa73aebb97cd495ba274791c053e82f7"
@@ -149,5 +155,45 @@ func TestBuildMetricsServerOptionsInsecure(t *testing.T) {
 	}
 	if opts.FilterProvider != nil {
 		t.Fatal("FilterProvider is set, want nil")
+	}
+}
+
+// TestManagerCacheByObjectKeepsDeploymentManagedFieldStrip verifies that
+// widening the Deployment watch for praxis still strips managed fields,
+// while Pods stay scoped to the consumer-portal auth proxy.
+func TestManagerCacheByObjectKeepsDeploymentManagedFieldStrip(t *testing.T) {
+	byObject := managerCacheByObject()
+	proxyLabels := labels.Set{"app.kubernetes.io/name": consumerportal.AuthProxyName}
+	otherLabels := labels.Set{"app.kubernetes.io/name": "something-else"}
+
+	seen := map[string]bool{}
+	for object, config := range byObject {
+		kind := fmt.Sprintf("%T", object)
+		seen[kind] = true
+		switch object.(type) {
+		case *appsv1.Deployment:
+			if config.Label != nil {
+				t.Errorf("Deployment cache selector %v, want unscoped (nil Label)", config.Label)
+			}
+			if config.Transform == nil {
+				t.Error("Deployment Transform is nil, want TransformStripManagedFields")
+			}
+		case *corev1.Pod:
+			if config.Label == nil || !config.Label.Matches(proxyLabels) || config.Label.Matches(otherLabels) {
+				t.Errorf("Pod cache selector %v does not scope to the auth proxy", config.Label)
+			}
+			if config.Transform == nil {
+				t.Error("Pod Transform is nil, want TransformStripManagedFields")
+			}
+		case *corev1.Secret, *corev1.ServiceAccount:
+			if config.Transform == nil {
+				t.Errorf("%s Transform is nil", kind)
+			}
+		}
+	}
+	for _, kind := range []string{"*v1.Deployment", "*v1.Pod", "*v1.Secret", "*v1.ServiceAccount"} {
+		if !seen[kind] {
+			t.Errorf("missing ByObject entry for %s", kind)
+		}
 	}
 }

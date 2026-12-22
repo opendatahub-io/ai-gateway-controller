@@ -55,8 +55,10 @@ import (
 // Reconciler primarily watches MaasTenantConfig CRs (owned by
 // maas-controller) — mirroring maas-controller's own TenantReconciler — and,
 // for every tenant that UsesPraxis (default when AnnotationPayloadProcessingType
-// is absent or "praxis"), renders and SSA-applies a per-tenant copy of the
-// vendored praxis-extproc manifests into that tenant's Gateway namespace.
+// is absent or "praxis"), creates a per-tenant praxis.io Proxy in the tenant
+// namespace (static_response until model/route wiring lands), then renders and
+// SSA-applies a per-tenant copy of the vendored praxis-extproc manifests into
+// that tenant's Gateway namespace.
 // Tenants annotated with PayloadProcessingBackendIPP are ignored:
 // maas-controller's own TenantReconciler owns their legacy IPP deployment.
 //
@@ -507,33 +509,21 @@ func (r *Reconciler) gatewayExists(ctx context.Context, namespace, name string) 
 	return nil
 }
 
-// aiTenantStillValidForApply re-reads the owning AITenant live (via APIReader,
-// not the informer cache) immediately before the praxis-extproc apply and
-// reports whether it is still the exact object, in the exact state, that this
-// reconcile resolved and rendered against. It is the TOCTOU (Time-of-Check to
-// Time-of-Use) fence for the apply path (RHAI-2514): between the cached resolve
-// and the write, the AITenant may have been deleted, recreated with a new UID,
-// or re-homed to a different gateway. Any of those means the resources
-// computed from the resolved copy would target the wrong tenant/gateway, so
-// it must requeue.
-//
-// It returns false (transient ⇒ requeue, not an error) when, read live, the
-// AITenant: is gone; has a different metadata.uid than wantUID; has a
-// different metadata.generation than wantGeneration; no longer binds
-// this MaasTenantConfig (status.tenantNamespace); no longer publishes the same
-// status.gatewayRef this reconcile rendered against; or has a non-zero
-// deletionTimestamp (delete already in flight). An empty wantUID disables the
-// check, so a live object always carries a UID and only tests can opt out;
+// aiTenantStillOwnedLive re-reads the owning AITenant live (via APIReader)
+// and checks identity fences shared by tenant Proxy provision and
+// praxis-extproc apply: present, not terminating, same UID/generation, still
+// binds this MaasTenantConfig. Gateway/DeployReady are apply-only (see
+// aiTenantStillValidForApply). An empty wantUID disables the check (tests);
 // a zero wantGeneration opts out of the generation check the same way.
-// This guards the apply path only: delete/cleanup must run regardless of
-// identity (see resolveOwnedAITenant).
-func (r *Reconciler) aiTenantStillValidForApply(ctx context.Context, mtc *unstructured.Unstructured, wantUID types.UID, wantGeneration int64, wantGatewayName, wantGatewayNamespace string) (bool, error) {
+// Returns the live AITenant when valid so callers can continue without a
+// second Get; on false the AITenant is nil.
+func (r *Reconciler) aiTenantStillOwnedLive(ctx context.Context, mtc *unstructured.Unstructured, wantUID types.UID, wantGeneration int64) (*unstructured.Unstructured, bool, error) {
 	if wantUID == "" {
-		return true, nil
+		return nil, true, nil
 	}
 	name, namespace, ok := OwningAITenantRef(mtc)
 	if !ok {
-		return false, nil
+		return nil, false, nil
 	}
 	aitenant := NewAITenant()
 	// Read live from the API server, not the informer cache: a cache-backed
@@ -542,34 +532,56 @@ func (r *Reconciler) aiTenantStillValidForApply(ctx context.Context, mtc *unstru
 	// Reconciler.APIReader); reads fail rather than silently degrade.
 	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, aitenant); err != nil {
 		if apierrors.IsNotFound(err) {
-			return false, nil
+			return nil, false, nil
 		}
-		return false, fmt.Errorf("re-read owning AITenant %s/%s: %w", namespace, name, err)
+		return nil, false, fmt.Errorf("re-read owning AITenant %s/%s: %w", namespace, name, err)
 	}
 	// Terminating: the owner's delete/cleanup is already in flight, so a fresh
-	// apply would provision for a tenant on its way out. deletionTimestamp is the
-	// signal — uid/bind/gatewayRef can all still pass while the object is
-	// finalizing.
+	// provision would target a tenant on its way out. deletionTimestamp is the
+	// signal — uid/bind can still pass while the object is finalizing.
 	if !aitenant.GetDeletionTimestamp().IsZero() {
-		return false, nil
+		return nil, false, nil
 	}
 	// Identity: the same object, not a delete+recreate that reused the name.
 	if aitenant.GetUID() != wantUID {
-		return false, nil
+		return nil, false, nil
 	}
-	// The same spec. DeployReady below rejects a status that is behind the
-	// spec, but it passes once maas re-stamps the condition at the newer
-	// generation -- and by then the resolved copy this reconcile rendered
-	// from is the stale one. spec.guardrails is read on that copy, so a
-	// generation that moved means the check tree about to be written is not
-	// the one the live spec asks for.
+	// The same spec. DeployReady rejects a status that is behind the spec, but
+	// it passes once maas re-stamps the condition at the newer generation —
+	// and by then the resolved copy this reconcile rendered from is the stale
+	// one. generation that moved means the check tree about to be written is
+	// not the one the live spec asks for.
 	if wantGeneration != 0 && aitenant.GetGeneration() != wantGeneration {
-		return false, nil
+		return nil, false, nil
 	}
 	// Ownership bind still holds live (anti-spoof): re-checked because the
 	// resolve above read the possibly-stale cache.
 	if ns, ok := ConfigNamespace(aitenant); !ok || ns != mtc.GetNamespace() {
-		return false, nil
+		return nil, false, nil
+	}
+	return aitenant, true, nil
+}
+
+// aiTenantStillValidForApply re-reads the owning AITenant live immediately
+// before the praxis-extproc apply and reports whether it is still the exact
+// object, in the exact state, that this reconcile resolved and rendered
+// against. It is the TOCTOU fence for the apply path (RHAI-2514): between the
+// cached resolve and the write, the AITenant may have been deleted, recreated
+// with a new UID, or re-homed to a different gateway. Any of those means the
+// resources computed from the resolved copy would target the wrong
+// tenant/gateway, so it must requeue.
+//
+// Identity/terminating/bind come from aiTenantStillOwnedLive; this also
+// requires the same status.gatewayRef and DeployReady live. This guards the
+// apply path only: delete/cleanup must run regardless of identity (see
+// resolveOwnedAITenant).
+func (r *Reconciler) aiTenantStillValidForApply(ctx context.Context, mtc *unstructured.Unstructured, wantUID types.UID, wantGeneration int64, wantGatewayName, wantGatewayNamespace string) (bool, error) {
+	aitenant, ok, err := r.aiTenantStillOwnedLive(ctx, mtc, wantUID, wantGeneration)
+	if err != nil || !ok {
+		return ok, err
+	}
+	if wantUID == "" {
+		return true, nil
 	}
 	// The gateway we rendered against must still be the live one: a re-home
 	// (new status.gatewayRef for the same object) must not be applied against
@@ -610,6 +622,17 @@ func (r *Reconciler) preparePraxisOwnerForApply(
 
 	if err := r.ensureFinalizer(ctx, mtc); err != nil {
 		return nil, "", "", ctrl.Result{}, fmt.Errorf("ensure finalizer: %w", err)
+	}
+
+	// Tenant Proxy is best-effort while it does not carry traffic: failures
+	// (including an unmanaged same-name Proxy) must not block IPP handoff or
+	// praxis-extproc apply.
+	if _, ok, err := r.aiTenantStillOwnedLive(ctx, mtc, aitenant.GetUID(), aitenant.GetGeneration()); err != nil {
+		log.Error(err, "live owning-AITenant check failed before tenant praxis Proxy; continuing with praxis-extproc path")
+	} else if !ok {
+		log.Info("owning AITenant is gone, terminating, or no longer matches the resolved identity; skipping tenant praxis Proxy")
+	} else if err := r.ensureTenantPraxisProxy(ctx, log, mtc, IdentifierFor(mtc)); err != nil {
+		log.Error(err, "tenant praxis Proxy ensure failed; continuing with praxis-extproc path")
 	}
 
 	if !DeployReady(aitenant) {
@@ -1104,6 +1127,7 @@ func (r *Reconciler) resolvePraxisRuntimeCandidates(
 
 // deleteStandalonePraxis removes controller-owned standalone Praxis resources
 // left from releases that deployed a tenant-scoped praxis-ai hop.
+// It must not delete the new per-tenant Proxy (tenant-praxis*) for 3.7.
 func (r *Reconciler) deleteStandalonePraxis(ctx context.Context, tenantID, tenantNamespace string) error {
 	for _, t := range []struct {
 		gvk  schema.GroupVersionKind
@@ -1576,33 +1600,56 @@ func (r *Reconciler) omitUnmanagedReleasedPluginConfigMaps(
 // never stopped serving it. Otherwise this tenant never used praxis and there
 // is nothing to do.
 func (r *Reconciler) reconcileNotPraxis(ctx context.Context, log logr.Logger, mtc *unstructured.Unstructured, tenantID string) (ctrl.Result, error) {
+	// Proxy and ext-proc cleanups are independent: a Proxy delete error must
+	// not skip ext-proc teardown (or the reverse). Join unfinished work below.
+	proxyErr := r.deleteTenantPraxisProxy(ctx, mtc.GetNamespace())
+	if proxyErr != nil {
+		proxyErr = fmt.Errorf("cleanup tenant praxis Proxy: %w", proxyErr)
+		log.Error(proxyErr, "tenant praxis Proxy cleanup failed after switching away from praxis; will retry")
+	}
+
 	if !controllerutil.ContainsFinalizer(mtc, PraxisCleanupFinalizer) {
 		log.V(1).Info("MaasTenantConfig does not use the praxis payload processing backend; nothing to do")
+		if proxyErr != nil {
+			return ctrl.Result{}, proxyErr
+		}
 		return ctrl.Result{}, nil
 	}
 
 	aitenant, err := r.resolveOwnedAITenant(ctx, mtc)
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, errors.Join(proxyErr, err)
 	}
 	if aitenant == nil {
 		log.Info("waiting for owning AITenant before praxis-extproc cleanup after switch-away")
+		if proxyErr != nil {
+			return ctrl.Result{}, proxyErr
+		}
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	}
 	_, gatewayNamespace, gwReady := GatewayRef(aitenant)
 	if !gwReady {
 		log.Info("waiting for status.gatewayRef before praxis-extproc cleanup after switch-away")
+		if proxyErr != nil {
+			return ctrl.Result{}, proxyErr
+		}
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	}
 
+	var cleanupErr error
 	if err := r.cleanup(ctx, tenantID, gatewayNamespace, mtc.GetNamespace()); err != nil {
 		log.Error(err, "praxis-extproc cleanup failed after switching away from praxis; will retry", "namespace", gatewayNamespace)
-		return ctrl.Result{}, fmt.Errorf("cleanup: %w", err)
+		cleanupErr = fmt.Errorf("cleanup: %w", err)
 	}
-	if tenantNamespace, ok := ConfigNamespace(aitenant); ok {
-		if err := r.deleteStandalonePraxis(ctx, tenantID, tenantNamespace); err != nil {
-			return ctrl.Result{}, fmt.Errorf("cleanup standalone praxis: %w", err)
+	if cleanupErr == nil {
+		if tenantNamespace, ok := ConfigNamespace(aitenant); ok {
+			if err := r.deleteStandalonePraxis(ctx, tenantID, tenantNamespace); err != nil {
+				cleanupErr = fmt.Errorf("cleanup standalone praxis: %w", err)
+			}
 		}
+	}
+	if err := errors.Join(proxyErr, cleanupErr); err != nil {
+		return ctrl.Result{}, err
 	}
 	if PayloadProcessingStatus(mtc) == "" {
 		// The legacy IPP still serves the tenant: praxis ran at most a standby
@@ -1631,6 +1678,23 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, log logr.Logger, mtc *
 		return ctrl.Result{}, nil
 	}
 
+	// Bound fallible Proxy/ext-proc cleanup: persistent Proxy errors must not
+	// skip DeletionTimeout (and thus stick the finalizer forever).
+	if r.DeletionTimeout > 0 && time.Since(mtc.GetDeletionTimestamp().Time) >= r.DeletionTimeout {
+		log.Error(nil, "praxis-extproc cleanup exceeded deletion timeout; force-removing finalizer without confirming cleanup succeeded",
+			"tenantID", tenantID, "timeout", r.DeletionTimeout)
+		if err := r.deleteTenantPraxisProxy(ctx, mtc.GetNamespace()); err != nil {
+			log.Error(err, "best-effort tenant praxis Proxy cleanup after deletion timeout")
+		}
+		return ctrl.Result{}, r.removeFinalizer(ctx, mtc)
+	}
+
+	proxyErr := r.deleteTenantPraxisProxy(ctx, mtc.GetNamespace())
+	if proxyErr != nil {
+		proxyErr = fmt.Errorf("cleanup tenant praxis Proxy: %w", proxyErr)
+		log.Error(proxyErr, "tenant praxis Proxy cleanup failed for deleted tenant; will retry")
+	}
+
 	if _, _, ok := OwningAITenantRef(mtc); !ok {
 		// The finalizer was added by an older controller version before the
 		// owning-AITenant guard existed, or the annotations were removed. No
@@ -1638,38 +1702,47 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, log logr.Logger, mtc *
 		// tenant, so there is nothing to clean up; remove the finalizer
 		// instead of blocking deletion until DeletionTimeout.
 		log.Info("MaasTenantConfig has no owning AITenant; removing the praxis cleanup finalizer without cleanup")
-		return ctrl.Result{}, r.removeFinalizer(ctx, mtc)
-	}
-
-	if r.DeletionTimeout > 0 && time.Since(mtc.GetDeletionTimestamp().Time) >= r.DeletionTimeout {
-		log.Error(nil, "praxis-extproc cleanup exceeded deletion timeout; force-removing finalizer without confirming cleanup succeeded",
-			"tenantID", tenantID, "timeout", r.DeletionTimeout)
+		if proxyErr != nil {
+			return ctrl.Result{}, proxyErr
+		}
 		return ctrl.Result{}, r.removeFinalizer(ctx, mtc)
 	}
 
 	aitenant, err := r.resolveOwnedAITenant(ctx, mtc)
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, errors.Join(proxyErr, err)
 	}
 	if aitenant == nil {
 		log.Info("MaasTenantConfig deleting but owning AITenant is not resolvable yet; will retry cleanup")
+		if proxyErr != nil {
+			return ctrl.Result{}, proxyErr
+		}
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	}
 
 	_, gatewayNamespace, gwReady := GatewayRef(aitenant)
 	if !gwReady {
 		log.Info("MaasTenantConfig deleting but status.gatewayRef is not populated; will retry cleanup")
+		if proxyErr != nil {
+			return ctrl.Result{}, proxyErr
+		}
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	}
 
+	var cleanupErr error
 	if err := r.cleanup(ctx, tenantID, gatewayNamespace, mtc.GetNamespace()); err != nil {
 		log.Error(err, "praxis-extproc cleanup failed for deleted tenant; will retry", "namespace", gatewayNamespace)
-		return ctrl.Result{}, fmt.Errorf("cleanup: %w", err)
+		cleanupErr = fmt.Errorf("cleanup: %w", err)
 	}
-	if tenantNamespace, ok := ConfigNamespace(aitenant); ok {
-		if err := r.deleteStandalonePraxis(ctx, tenantID, tenantNamespace); err != nil {
-			return ctrl.Result{}, fmt.Errorf("cleanup standalone praxis: %w", err)
+	if cleanupErr == nil {
+		if tenantNamespace, ok := ConfigNamespace(aitenant); ok {
+			if err := r.deleteStandalonePraxis(ctx, tenantID, tenantNamespace); err != nil {
+				cleanupErr = fmt.Errorf("cleanup standalone praxis: %w", err)
+			}
 		}
+	}
+	if err := errors.Join(proxyErr, cleanupErr); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	log.Info("praxis-extproc resources cleaned up for deleted tenant", "tenantID", tenantID, "namespace", gatewayNamespace)
