@@ -30,11 +30,8 @@ import (
 )
 
 func TestTenantPraxisProxyName(t *testing.T) {
-	if got := TenantPraxisProxyName(""); got != "tenant-praxis" {
-		t.Fatalf("default tenant = %q, want tenant-praxis", got)
-	}
-	if got := TenantPraxisProxyName("redteam"); got != "tenant-praxis-redteam" {
-		t.Fatalf("named tenant = %q, want tenant-praxis-redteam", got)
+	if got := TenantPraxisProxyName(); got != "tenant-praxis" {
+		t.Fatalf("TenantPraxisProxyName() = %q, want tenant-praxis", got)
 	}
 }
 
@@ -44,7 +41,7 @@ func TestEnsureAndDeleteTenantPraxisProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
-	r := &Reconciler{Client: c}
+	r := &Reconciler{Client: c, APIReader: c}
 	mtc := NewMaasTenantConfig()
 	mtc.SetNamespace("tenant-ns")
 	mtc.SetName(MaasTenantConfigInstanceName)
@@ -53,7 +50,7 @@ func TestEnsureAndDeleteTenantPraxisProxy(t *testing.T) {
 		t.Fatalf("ensure: %v", err)
 	}
 	var proxy praxisv1alpha1.Proxy
-	key := client.ObjectKey{Namespace: "tenant-ns", Name: TenantPraxisProxyName("redteam")}
+	key := client.ObjectKey{Namespace: "tenant-ns", Name: TenantPraxisProxyName()}
 	if err := c.Get(context.Background(), key, &proxy); err != nil {
 		t.Fatalf("get after ensure: %v", err)
 	}
@@ -70,7 +67,7 @@ func TestEnsureAndDeleteTenantPraxisProxy(t *testing.T) {
 		t.Fatalf("inline filter = %#v, want static_response", f.InlineFilter)
 	}
 
-	if err := r.deleteTenantPraxisProxy(context.Background(), "redteam", "tenant-ns"); err != nil {
+	if err := r.deleteTenantPraxisProxy(context.Background(), "tenant-ns"); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	if err := c.Get(context.Background(), key, &proxy); err == nil {
@@ -87,7 +84,7 @@ func TestEnsureTenantPraxisProxyRefusesUnmanaged(t *testing.T) {
 	}
 	existing := &praxisv1alpha1.Proxy{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      TenantPraxisProxyName("redteam"),
+			Name:      TenantPraxisProxyName(),
 			Namespace: "tenant-ns",
 			Labels:    map[string]string{LabelManagedBy: "someone-else"},
 		},
