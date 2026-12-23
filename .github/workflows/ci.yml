@@ -30,6 +30,12 @@ jobs:
         with:
           version: ${{ steps.golangci-version.outputs.version }}
 
+      - name: golangci-lint (api module)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          version: ${{ steps.golangci-version.outputs.version }}
+          working-directory: api
+
   govulncheck:
     runs-on: ubuntu-latest
     steps:
@@ -43,7 +49,9 @@ jobs:
           cache: true
 
       - name: Run govulncheck (non-blocking until Go toolchain is bumped)
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./... || true
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 ./... || true
+          go run golang.org/x/vuln/cmd/govulncheck@v1.6.0 -C api ./... || true
 
   test:
     runs-on: ubuntu-latest

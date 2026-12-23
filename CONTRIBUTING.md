@@ -13,6 +13,7 @@ this file only covers process (PR/CI conventions), not design decisions.
   - [Getting started](#getting-started)
   - [Development setup](#development-setup)
   - [Pull request process](#pull-request-process)
+  - [API module](#api-module)
   - [CI and checks](#ci-and-checks)
   - [Testing](#testing)
     - [Test ownership boundaries: AIGO / AIGC / MaaS](#test-ownership-boundaries-aigo--aigc--maas)
@@ -70,6 +71,31 @@ this file only covers process (PR/CI conventions), not design decisions.
    exception.
 5. **Keep changes focused** and make sure CI passes (see below) before
    requesting review.
+
+## API module
+
+`api/` is a separate Go module, so projects that import our types don't get the
+controller's dependencies. The root `go.mod` replaces it with `./api`, so builds
+in this repo always use the local code.
+
+The module has no tags, consumers pin a commit. The `replace` does not apply to
+projects that import the root module: they get the `api` commit from the
+`require` line in our `go.mod`, unless they ask for a newer one. When code in the
+root module starts to need something new from `api/`, update that line in a
+follow-up PR, once the API change is on `main`:
+
+```bash
+go get github.com/opendatahub-io/ai-gateway-controller/api@main
+```
+
+Keep the dependencies of `api/` small. Code or tests that need
+controller-runtime belong in the root module (CRD schema tests are in
+`test/schema/`). Dependabot does not update `api/go.mod` on purpose: its versions
+are minimums for every consumer, and our own builds use the newer ones from the
+root.
+
+`make tidy`, `vet`, `lint` and `test-unit` cover both modules. A plain
+`go test ./...` from the root skips `api/`; use `go -C api test ./...` for it.
 
 ## CI and checks
 
@@ -129,6 +155,7 @@ Don't add request-path Go tests (route matching, header forwarding) directly to 
 
 | Area | Purpose |
 |---|---|
+| `api/` | API types and the guardrail attachment contract, a separate Go module. See "API module" |
 | `cmd/manager/` | Flags, manager bootstrap, registers `pkg/tenant.Reconciler` |
 | `pkg/render/` | Kustomize build, placeholder post-render, SSA apply (tenant-agnostic primitives) |
 | `pkg/tenant/` | Primarily watches `MaasTenantConfig` (mirroring maas-controller's own `TenantReconciler`); per config whose `maas.opendatahub.io/payload-processing-type` is absent or `praxis`, renames/patches and applies its own copy of the rendered resources, and cleans them up again via `PraxisCleanupFinalizer` (on `MaasTenantConfig`) on switch-away/deletion. Explicit `ipp` leaves payload processing to MaaS. It also Gets the owning `AITenant` for `status.gatewayRef`/`status.phase`. |

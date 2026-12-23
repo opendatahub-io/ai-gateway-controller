@@ -41,23 +41,6 @@ var NemoGuardrailsGVK = schema.GroupVersionKind{
 	Kind:    "NemoGuardrails",
 }
 
-// Condition types published on AIGuardrail.status, per the guardrails
-// proposal (models-as-a-service .../guardrails-responses/
-// 02-guardrails-low-level-details.md).
-//
-// These are exported so the per-tenant catalog compiler can gate on them by
-// symbol instead of re-declaring the strings. A consumer must treat a
-// condition as authoritative only when its ObservedGeneration equals the
-// AIGuardrail's metadata.generation: a True verdict left over from an earlier
-// generation says nothing about the current spec, so a plain
-// apimeta.IsStatusConditionTrue check would admit a stale acceptance.
-const (
-	ConditionAccepted      = "Accepted"
-	ConditionResolvedRefs  = "ResolvedRefs"
-	ConditionProviderReady = "ProviderReady"
-	ConditionCompatible    = "Compatible"
-)
-
 // Reference-resolution condition reasons, published on ResolvedRefs and
 // mirrored onto Accepted when they deny the binding.
 //

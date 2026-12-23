@@ -978,6 +978,7 @@ justifies revisiting it. Today only:
 
 ```
 ai-gateway-controller/
+├── api/                                 # API types, a separate Go module for consumers (see CONTRIBUTING.md)
 ├── cmd/manager/main.go                  # flags, manager bootstrap, registers pkg/tenant.Reconciler
 ├── pkg/render/
 │   ├── kustomize.go                     # Build(): krusty kustomize build -> []unstructured.Unstructured

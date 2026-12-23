@@ -30,6 +30,8 @@ import (
 	aigatewayv1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/aigateway/v1alpha1"
 )
 
+const testNamespace = "tenant-ns"
+
 func guardrailScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -130,7 +132,7 @@ func TestClientPolicyReaderWithResolverRejectsUnknownCondition(t *testing.T) {
 	client := fake.NewClientBuilder().WithScheme(guardrailScheme(t)).WithObjects(guardrail).Build()
 	resolver := NewAttachmentResolver(NewPolicyReader(client))
 
-	resolved, err := resolver.Resolve(context.Background(), testNamespace, attachment("safety"))
+	resolved, err := resolver.Resolve(context.Background(), testNamespace, Attachment{Name: "safety"})
 	if !errors.Is(err, ErrNotAccepted) {
 		t.Fatalf("error = %v, want errors.Is(%v)", err, ErrNotAccepted)
 	}

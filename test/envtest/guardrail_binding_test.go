@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	guardrailapi "github.com/opendatahub-io/ai-gateway-controller/api/aigateway/guardrail"
 	aigatewayv1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/aigateway/v1alpha1"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/guardrail"
 )
@@ -77,7 +78,7 @@ func awaitAcceptedReason(t *testing.T, c client.Client, policy client.Object, wa
 		if !assert.NoError(collect, c.Get(t.Context(), client.ObjectKeyFromObject(policy), &current)) {
 			return
 		}
-		accepted := guardrailCondition(current, guardrail.ConditionAccepted)
+		accepted := guardrailCondition(current, guardrailapi.ConditionAccepted)
 		if !assert.NotNil(collect, accepted, "no Accepted condition published yet") {
 			return
 		}
@@ -137,9 +138,9 @@ func testGuardrailBinding(t *testing.T, c client.Client) {
 		status := awaitAcceptedReason(t, c, policy, reasonPolicyAccepted)
 		requireBindingPublished(t, status)
 		require.Equal(t, "ChecksSatisfiable", guardrailCondition(
-			aigatewayv1alpha1.AIGuardrail{Status: status}, guardrail.ConditionCompatible).Reason)
+			aigatewayv1alpha1.AIGuardrail{Status: status}, guardrailapi.ConditionCompatible).Reason)
 		require.Equal(t, "ProviderAvailable", guardrailCondition(
-			aigatewayv1alpha1.AIGuardrail{Status: status}, guardrail.ConditionProviderReady).Reason)
+			aigatewayv1alpha1.AIGuardrail{Status: status}, guardrailapi.ConditionProviderReady).Reason)
 	})
 
 	t.Run("deleting the provider withdraws the accepted binding", func(t *testing.T) {
@@ -234,7 +235,7 @@ func testGuardrailBinding(t *testing.T, c client.Client) {
 
 		status := awaitAcceptedReason(t, c, policy, reasonUnknownCheckConfig)
 		requireBindingWithdrawn(t, status)
-		compatible := guardrailCondition(aigatewayv1alpha1.AIGuardrail{Status: status}, guardrail.ConditionCompatible)
+		compatible := guardrailCondition(aigatewayv1alpha1.AIGuardrail{Status: status}, guardrailapi.ConditionCompatible)
 		require.Equal(t, metav1.ConditionFalse, compatible.Status)
 		require.Equal(t, reasonUnknownCheckConfig, compatible.Reason)
 		require.Contains(t, compatible.Message, "no-such-config",
@@ -258,7 +259,7 @@ func testGuardrailBinding(t *testing.T, c client.Client) {
 
 		status := awaitAcceptedReason(t, c, policy, reasonProviderNotReady)
 		requireBindingWithdrawn(t, status)
-		ready := guardrailCondition(aigatewayv1alpha1.AIGuardrail{Status: status}, guardrail.ConditionProviderReady)
+		ready := guardrailCondition(aigatewayv1alpha1.AIGuardrail{Status: status}, guardrailapi.ConditionProviderReady)
 		require.Equal(t, metav1.ConditionFalse, ready.Status)
 		require.Equal(t, reasonEndpointDiscoveryUnavailable, ready.Reason)
 	})
@@ -387,7 +388,7 @@ func awaitBindingRefused(t *testing.T, c client.Client, policy client.Object) ai
 		if !assert.NoError(collect, c.Get(t.Context(), client.ObjectKeyFromObject(policy), &current)) {
 			return
 		}
-		accepted := guardrailCondition(current, guardrail.ConditionAccepted)
+		accepted := guardrailCondition(current, guardrailapi.ConditionAccepted)
 		if !assert.NotNil(collect, accepted, "no Accepted condition published yet") {
 			return
 		}

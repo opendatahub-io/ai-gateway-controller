@@ -67,6 +67,8 @@ test-kind-env-contracts: ## check Kind image references and controller identity 
 .PHONY: test-unit
 test-unit: tidy ##	run unit tests with coverage
 	go test $(TEST_FLAGS) ./...
+	go -C api test $(TEST_FLAGS) ./...
+	@tail -n +2 api/coverage.out >> coverage.out
 	@go tool cover -html=coverage.out -o coverage.html
 	@echo "Test coverage report generated: $(abspath coverage.html)"
 
@@ -82,7 +84,8 @@ test-envtest: $(SETUP_ENVTEST) ##	run controller scenarios against a local API s
 	KUBEBUILDER_ASSETS="$$assets" go test -tags envtest $(ENVTEST_FLAGS) ./test/envtest/...
 
 .PHONY: tidy
-tidy: ##	go mod tidy
+tidy: ##	go mod tidy (root and api modules)
+	go -C api mod tidy
 	go mod tidy
 
 .PHONY: manifests
@@ -96,8 +99,9 @@ manifests: $(CONTROLLER_GEN) ##	generate CRDs and deepcopy implementations
 		output:crd:artifacts:config=config/crd/bases
 
 .PHONY: vet
-vet: ##	go vet ./...
+vet: ##	go vet ./... (root and api modules)
 	go vet ./...
+	go -C api vet ./...
 
 LINT_FIX ?= false
 .PHONY: lint
@@ -105,9 +109,11 @@ lint: $(GOLANGCI_LINT) vet ##	run golangci-lint (use LINT_FIX=true to fix lint i
 ifeq ($(LINT_FIX),true)
 	"$(GOLANGCI_LINT)" fmt
 	"$(GOLANGCI_LINT)" run --fix
+	cd api && "$(GOLANGCI_LINT)" run --fix
 else
 	"$(GOLANGCI_LINT)" fmt --diff
 	"$(GOLANGCI_LINT)" run
+	cd api && "$(GOLANGCI_LINT)" run
 endif
 
 .PHONY: get-manifests
@@ -122,8 +128,10 @@ MODERNIZE_FIX ?= false
 modernize: ##	report (or, with MODERNIZE_FIX=true, apply) go fix modernizer suggestions
 ifeq ($(MODERNIZE_FIX),true)
 	go fix ./...
+	go -C api fix ./...
 else
 	go fix -diff ./...
+	go -C api fix -diff ./...
 endif
 
 ##@ Deployment

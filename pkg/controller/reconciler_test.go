@@ -36,10 +36,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	guardrailapi "github.com/opendatahub-io/ai-gateway-controller/api/aigateway/guardrail"
 	aigatewayv1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/aigateway/v1alpha1"
 	v1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/inference/v1alpha1"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/envelope"
-	"github.com/opendatahub-io/ai-gateway-controller/pkg/guardrail"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/publisher"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/render"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/resolver"
@@ -65,7 +65,7 @@ func TestEnableExternalModelRoutesKeepsPostAuthForCompiledChecks(t *testing.T) {
 			BindingRevision:  "rev",
 			ProviderEndpoint: "http://nemo.nemo-infra.svc.cluster.local",
 			Conditions: []metav1.Condition{{
-				Type: guardrail.ConditionAccepted, Status: metav1.ConditionTrue, ObservedGeneration: 1,
+				Type: guardrailapi.ConditionAccepted, Status: metav1.ConditionTrue, ObservedGeneration: 1,
 			}},
 		},
 	}
