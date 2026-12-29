@@ -623,17 +623,6 @@ func (r *Reconciler) preparePraxisOwnerForApply(
 		return nil, "", "", ctrl.Result{}, fmt.Errorf("ensure finalizer: %w", err)
 	}
 
-	// Tenant Proxy is best-effort while it does not carry traffic: failures
-	// (including an unmanaged same-name Proxy) must not block IPP handoff or
-	// praxis-extproc apply.
-	if _, ok, err := r.aiTenantStillOwnedLive(ctx, mtc, aitenant.GetUID(), aitenant.GetGeneration()); err != nil {
-		log.Error(err, "live owning-AITenant check failed before tenant praxis Proxy; continuing with praxis-extproc path")
-	} else if !ok {
-		log.Info("owning AITenant is gone, terminating, or no longer matches the resolved identity; skipping tenant praxis Proxy")
-	} else if err := r.ensureTenantPraxisProxy(ctx, log, mtc, IdentifierFor(mtc)); err != nil {
-		log.Error(err, "tenant praxis Proxy ensure failed; continuing with praxis-extproc path")
-	}
-
 	if !DeployReady(aitenant) {
 		log.Info("MaasTenantConfig opted into praxis but owning AITenant is not DeployReady yet (missing/Failed/stale Ready stamp); will retry")
 		return nil, "", "", ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
@@ -675,6 +664,18 @@ func (r *Reconciler) preparePraxisOwnerForApply(
 			"status", PayloadProcessingStatus(mtc))
 		return nil, "", "", ctrl.Result{}, nil
 	}
+
+	// Tenant Proxy is best-effort while it does not carry traffic: failures
+	// (including an unmanaged same-name Proxy) must not block praxis-extproc
+	// apply.
+	if _, ok, err := r.aiTenantStillOwnedLive(ctx, mtc, aitenant.GetUID(), aitenant.GetGeneration()); err != nil {
+		log.Error(err, "live owning-AITenant check failed before tenant praxis Proxy; continuing with praxis-extproc path")
+	} else if !ok {
+		log.Info("owning AITenant is gone, terminating, or no longer matches the resolved identity; skipping tenant praxis Proxy")
+	} else if err := r.ensureTenantPraxisProxy(ctx, log, mtc, IdentifierFor(mtc)); err != nil {
+		log.Error(err, "tenant praxis Proxy ensure failed; continuing with praxis-extproc path")
+	}
+
 	return aitenant, gatewayName, gatewayNamespace, ctrl.Result{}, nil
 }
 
