@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"time"
 
+	praxiscore "github.com/praxis-proxy/gateway-controller/pkg/controller/praxis"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -46,7 +47,6 @@ import (
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/controller"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/guardrail"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/tenant"
-	praxiscore "github.com/praxis-proxy/gateway-controller/pkg/controller/praxis"
 )
 
 const (

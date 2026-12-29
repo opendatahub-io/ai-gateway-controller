@@ -20,22 +20,21 @@ import (
 	"context"
 	"testing"
 
+	praxisv1alpha1 "github.com/praxis-proxy/gateway-controller/api/praxis/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-
-	praxisv1alpha1 "github.com/praxis-proxy/gateway-controller/api/praxis/v1alpha1"
 )
 
-func TestTenantPraxisProxyName(t *testing.T) {
-	if got := TenantPraxisProxyName(""); got != "tenant-praxis" {
-		t.Fatalf("TenantPraxisProxyName(\"\") = %q, want tenant-praxis", got)
+func TestPraxisProxyName(t *testing.T) {
+	if got := PraxisProxyName(""); got != "tenant-praxis" {
+		t.Fatalf("PraxisProxyName(\"\") = %q, want tenant-praxis", got)
 	}
-	if got := TenantPraxisProxyName("redteam"); got != "tenant-praxis-redteam" {
-		t.Fatalf("TenantPraxisProxyName(redteam) = %q, want tenant-praxis-redteam", got)
+	if got := PraxisProxyName("redteam"); got != "tenant-praxis-redteam" {
+		t.Fatalf("PraxisProxyName(redteam) = %q, want tenant-praxis-redteam", got)
 	}
 }
 
@@ -57,7 +56,7 @@ func TestEnsureAndDeleteTenantPraxisProxy(t *testing.T) {
 		t.Fatalf("ensure: %v", err)
 	}
 	var proxy praxisv1alpha1.Proxy
-	key := client.ObjectKey{Namespace: "test-infra-ns", Name: TenantPraxisProxyName("redteam")}
+	key := client.ObjectKey{Namespace: "test-infra-ns", Name: PraxisProxyName("redteam")}
 	if err := c.Get(context.Background(), key, &proxy); err != nil {
 		t.Fatalf("get after ensure: %v", err)
 	}
@@ -113,7 +112,7 @@ func TestEnsureTenantPraxisProxyRefusesUnmanaged(t *testing.T) {
 	}
 	existing := &praxisv1alpha1.Proxy{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      TenantPraxisProxyName("redteam"),
+			Name:      PraxisProxyName("redteam"),
 			Namespace: "test-infra-ns",
 			Labels:    map[string]string{LabelManagedBy: "someone-else"},
 		},
@@ -129,4 +128,3 @@ func TestEnsureTenantPraxisProxyRefusesUnmanaged(t *testing.T) {
 		t.Fatal("expected refuse-to-adopt error")
 	}
 }
-

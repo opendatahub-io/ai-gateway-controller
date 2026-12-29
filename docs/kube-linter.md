@@ -62,6 +62,7 @@ annotations with rationale and re-arm notes:
 | Profile / object | Check | Why |
 | --- | --- | --- |
 | `ClusterRoleBinding/ai-gateway-controller-rolebinding` | `access-to-create-pods`, `access-to-secrets` | Expected ExtProc Creates; cluster-wide Secret verbs (agc-cred-* limit is controller-only, not RBAC) |
+| `ClusterRoleBinding/ai-gateway-controller-praxis-core-rolebinding` | `access-to-create-pods`, `access-to-secrets` | Embedded praxis core creates per-tenant Proxy Deployments; Secret get/list/watch for Proxy workload material |
 | `Deployment/ai-gateway-controller` | `mutable-tag` | `params.env` `:odh-stable` placeholder; digest pin via AIGO/params (follow-up) |
 | ExtProc Deployments (`payload-processing`, `payload-pre-processing`) in `external-model` ODH overlay (JSON6902 patches) | `use-namespace`, `mutable-tag` | Runtime PostRender/Rename; vendored mutable ExtProc image tag until vendor-pin follow-up |
 | ExtProc Services (`payload-processing`, `payload-pre-processing`, `payload-processing-metrics`) in `external-model` ODH overlay | `use-namespace` | Runtime PostRender/Rename; Services have no image tag |

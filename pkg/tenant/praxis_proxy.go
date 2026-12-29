@@ -22,6 +22,7 @@ import (
 	"maps"
 
 	"github.com/go-logr/logr"
+	praxisv1alpha1 "github.com/praxis-proxy/gateway-controller/api/praxis/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -29,8 +30,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-
-	praxisv1alpha1 "github.com/praxis-proxy/gateway-controller/api/praxis/v1alpha1"
 )
 
 const (
@@ -47,8 +46,8 @@ const (
 	tenantPraxisImage = "ghcr.io/praxis-proxy/ai@sha256:9fbf0e31c87e678f27291ca028b264f01b7f06f4bd4c258a2004ab85f262aa4f"
 )
 
-// TenantPraxisProxyName is the Proxy object name for a tenant identifier.
-func TenantPraxisProxyName(tenantID string) string {
+// PraxisProxyName is the Proxy object name for a tenant identifier.
+func PraxisProxyName(tenantID string) string {
 	return ResourceName(tenantPraxisProxyBase, tenantID)
 }
 
@@ -65,7 +64,7 @@ func (r *Reconciler) ensureTenantPraxisProxy(ctx context.Context, log logr.Logge
 		log.Info("MaasTenantConfig status.infraNamespace is not set; skipping tenant praxis Proxy until it is published")
 		return nil
 	}
-	name := TenantPraxisProxyName(tenantID)
+	name := PraxisProxyName(tenantID)
 
 	existing := &praxisv1alpha1.Proxy{}
 	key := types.NamespacedName{Name: name, Namespace: ns}
@@ -116,7 +115,7 @@ func (r *Reconciler) deleteTenantPraxisProxy(ctx context.Context, tenantID strin
 	if infraNS == "" {
 		return nil
 	}
-	name := TenantPraxisProxyName(tenantID)
+	name := PraxisProxyName(tenantID)
 	proxy := &praxisv1alpha1.Proxy{}
 	key := types.NamespacedName{Name: name, Namespace: infraNS}
 	if err := r.APIReader.Get(ctx, key, proxy); err != nil {
