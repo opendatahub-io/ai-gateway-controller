@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -30,8 +31,11 @@ import (
 )
 
 func TestTenantPraxisProxyName(t *testing.T) {
-	if got := TenantPraxisProxyName(); got != "tenant-praxis" {
-		t.Fatalf("TenantPraxisProxyName() = %q, want tenant-praxis", got)
+	if got := TenantPraxisProxyName(""); got != "tenant-praxis" {
+		t.Fatalf("TenantPraxisProxyName(\"\") = %q, want tenant-praxis", got)
+	}
+	if got := TenantPraxisProxyName("redteam"); got != "tenant-praxis-redteam" {
+		t.Fatalf("TenantPraxisProxyName(redteam) = %q, want tenant-praxis-redteam", got)
 	}
 }
 
@@ -45,12 +49,15 @@ func TestEnsureAndDeleteTenantPraxisProxy(t *testing.T) {
 	mtc := NewMaasTenantConfig()
 	mtc.SetNamespace("tenant-ns")
 	mtc.SetName(MaasTenantConfigInstanceName)
+	if err := unstructured.SetNestedField(mtc.Object, "test-infra-ns", "status", "infraNamespace"); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam"); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
 	var proxy praxisv1alpha1.Proxy
-	key := client.ObjectKey{Namespace: "tenant-ns", Name: TenantPraxisProxyName()}
+	key := client.ObjectKey{Namespace: "test-infra-ns", Name: TenantPraxisProxyName("redteam")}
 	if err := c.Get(context.Background(), key, &proxy); err != nil {
 		t.Fatalf("get after ensure: %v", err)
 	}
@@ -67,13 +74,35 @@ func TestEnsureAndDeleteTenantPraxisProxy(t *testing.T) {
 		t.Fatalf("inline filter = %#v, want static_response", f.InlineFilter)
 	}
 
-	if err := r.deleteTenantPraxisProxy(context.Background(), "tenant-ns"); err != nil {
+	if err := r.deleteTenantPraxisProxy(context.Background(), "redteam", mtc); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	if err := c.Get(context.Background(), key, &proxy); err == nil {
 		t.Fatal("expected NotFound after delete")
 	} else if client.IgnoreNotFound(err) != nil {
 		t.Fatalf("get after delete: %v", err)
+	}
+}
+
+func TestEnsureTenantPraxisProxySkipsWithoutInfraNamespace(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := praxisv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r := &Reconciler{Client: c, APIReader: c}
+	mtc := NewMaasTenantConfig()
+	mtc.SetNamespace("tenant-ns")
+
+	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam"); err != nil {
+		t.Fatalf("ensure without infra: %v", err)
+	}
+	var list praxisv1alpha1.ProxyList
+	if err := c.List(context.Background(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 0 {
+		t.Fatalf("expected no Proxy without infraNamespace, got %d", len(list.Items))
 	}
 }
 
@@ -84,8 +113,8 @@ func TestEnsureTenantPraxisProxyRefusesUnmanaged(t *testing.T) {
 	}
 	existing := &praxisv1alpha1.Proxy{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      TenantPraxisProxyName(),
-			Namespace: "tenant-ns",
+			Name:      TenantPraxisProxyName("redteam"),
+			Namespace: "test-infra-ns",
 			Labels:    map[string]string{LabelManagedBy: "someone-else"},
 		},
 	}
@@ -93,7 +122,11 @@ func TestEnsureTenantPraxisProxyRefusesUnmanaged(t *testing.T) {
 	r := &Reconciler{Client: c}
 	mtc := NewMaasTenantConfig()
 	mtc.SetNamespace("tenant-ns")
+	if err := unstructured.SetNestedField(mtc.Object, "test-infra-ns", "status", "infraNamespace"); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam"); err == nil {
 		t.Fatal("expected refuse-to-adopt error")
 	}
 }
+

@@ -625,8 +625,8 @@ func TestReconcileAddsFinalizerAndRequeuesWhenGatewayRefMissing(t *testing.T) {
 		t.Fatalf("mtcPatches = %d, want 1 (adding the cleanup finalizer)", mtcPatches)
 	}
 	var proxy praxisv1alpha1.Proxy
-	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "ai-tenant-redteam", Name: TenantPraxisProxyName()}, &proxy); err != nil {
-		t.Fatalf("expected tenant praxis Proxy before gatewayRef: %v", err)
+	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "test-infra-ns", Name: TenantPraxisProxyName("redteam")}, &proxy); err != nil {
+		t.Fatalf("expected tenant praxis Proxy in infra namespace before gatewayRef: %v", err)
 	}
 	if proxy.Labels[LabelManagedBy] != ManagedByAIGatewayController {
 		t.Fatalf("proxy managed-by = %q, want %q", proxy.Labels[LabelManagedBy], ManagedByAIGatewayController)
@@ -664,7 +664,7 @@ func TestReconcileSkipsTenantPraxisProxyWhenAITenantTerminating(t *testing.T) {
 		t.Fatalf("RequeueAfter = %v, want %v", res.RequeueAfter, constants.NotReadyRequeueInterval)
 	}
 	var proxy praxisv1alpha1.Proxy
-	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "ai-tenant-redteam", Name: TenantPraxisProxyName()}, &proxy); err == nil {
+	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "test-infra-ns", Name: TenantPraxisProxyName("redteam")}, &proxy); err == nil {
 		t.Fatal("expected no tenant praxis Proxy while owning AITenant is terminating")
 	} else if client.IgnoreNotFound(err) != nil {
 		t.Fatalf("get proxy: %v", err)
@@ -685,8 +685,8 @@ func TestReconcileContinuesExtProcWhenUnmanagedProxyExists(t *testing.T) {
 	aitenant := newAITenantOwner("redteam", "ai-tenants", AITenantPhaseActive, "my-gateway", "tenant-ns", "tenant-ns")
 	unmanaged := &praxisv1alpha1.Proxy{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      TenantPraxisProxyName(),
-			Namespace: "tenant-ns",
+			Name:      TenantPraxisProxyName("redteam"),
+			Namespace: "test-infra-ns",
 			Labels:    map[string]string{LabelManagedBy: "someone-else"},
 		},
 	}
@@ -2089,8 +2089,8 @@ func TestReconcileSwitchAwayRunsExtProcCleanupWhenProxyDeleteFails(t *testing.T)
 	aitenant := newAITenantOwner("redteam", "ai-tenants", AITenantPhaseActive, "my-gateway", "tenant-ns", "tenant-ns")
 	proxy := &praxisv1alpha1.Proxy{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      TenantPraxisProxyName(),
-			Namespace: "tenant-ns",
+			Name:      TenantPraxisProxyName("redteam"),
+			Namespace: "test-infra-ns",
 			UID:       "proxy-uid",
 			Labels:    map[string]string{LabelManagedBy: ManagedByAIGatewayController},
 		},
@@ -2138,8 +2138,8 @@ func TestReconcileDeleteForceRemovesFinalizerDespiteProxyForbidden(t *testing.T)
 	aitenant := newAITenantOwner("redteam", "ai-tenants", AITenantPhaseActive, "my-gateway", "tenant-ns", "tenant-ns")
 	proxy := &praxisv1alpha1.Proxy{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      TenantPraxisProxyName(),
-			Namespace: "tenant-ns",
+			Name:      TenantPraxisProxyName("redteam"),
+			Namespace: "test-infra-ns",
 			UID:       "proxy-uid",
 			Labels:    map[string]string{LabelManagedBy: ManagedByAIGatewayController},
 		},

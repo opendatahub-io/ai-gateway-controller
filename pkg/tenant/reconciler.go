@@ -1604,7 +1604,7 @@ func (r *Reconciler) omitUnmanagedReleasedPluginConfigMaps(
 func (r *Reconciler) reconcileNotPraxis(ctx context.Context, log logr.Logger, mtc *unstructured.Unstructured, tenantID string) (ctrl.Result, error) {
 	// Proxy and ext-proc cleanups are independent: a Proxy delete error must
 	// not skip ext-proc teardown (or the reverse). Join unfinished work below.
-	proxyErr := r.deleteTenantPraxisProxy(ctx, mtc.GetNamespace())
+	proxyErr := r.deleteTenantPraxisProxy(ctx, tenantID, mtc)
 	if proxyErr != nil {
 		proxyErr = fmt.Errorf("cleanup tenant praxis Proxy: %w", proxyErr)
 		log.Error(proxyErr, "tenant praxis Proxy cleanup failed after switching away from praxis; will retry")
@@ -1685,13 +1685,13 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, log logr.Logger, mtc *
 	if r.DeletionTimeout > 0 && time.Since(mtc.GetDeletionTimestamp().Time) >= r.DeletionTimeout {
 		log.Error(nil, "praxis-extproc cleanup exceeded deletion timeout; force-removing finalizer without confirming cleanup succeeded",
 			"tenantID", tenantID, "timeout", r.DeletionTimeout)
-		if err := r.deleteTenantPraxisProxy(ctx, mtc.GetNamespace()); err != nil {
+		if err := r.deleteTenantPraxisProxy(ctx, tenantID, mtc); err != nil {
 			log.Error(err, "best-effort tenant praxis Proxy cleanup after deletion timeout")
 		}
 		return ctrl.Result{}, r.removeFinalizer(ctx, mtc)
 	}
 
-	proxyErr := r.deleteTenantPraxisProxy(ctx, mtc.GetNamespace())
+	proxyErr := r.deleteTenantPraxisProxy(ctx, tenantID, mtc)
 	if proxyErr != nil {
 		proxyErr = fmt.Errorf("cleanup tenant praxis Proxy: %w", proxyErr)
 		log.Error(proxyErr, "tenant praxis Proxy cleanup failed for deleted tenant; will retry")

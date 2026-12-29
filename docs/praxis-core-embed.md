@@ -11,7 +11,7 @@ binary. Upstream contract:
 | --- | --- |
 | `praxis.io` `Proxy` + `Policy` APIs | `aigateway.praxis.io` Tenant / AIGateway facade |
 | `pkg/controller/praxis` via `AddToScheme` + `AddToManager` | Wiring Proxies to models / routes (later) |
-| Per-tenant `Proxy` (`tenant-praxis` in the MTC namespace; `static_response` until wiring) | Install-time image plumbing (digest hard-coded for now) |
+| Per-tenant `Proxy` (`tenant-praxis[-<id>]` in `status.infraNamespace`; `static_response` until wiring) | Install-time image plumbing (digest hard-coded for now) |
 
 Pin (pseudo-version in `go.mod`):
 
