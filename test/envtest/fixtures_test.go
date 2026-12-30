@@ -5,6 +5,7 @@ package envtest_test
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -128,6 +129,41 @@ func awaitTenantConfigState(t *testing.T, c client.Client, namespace, descriptio
 		require.NoError(collect, c.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: tenant.MaasTenantConfigInstanceName}, mtc))
 		require.True(collect, check(mtc), description)
 	}, eventuallyTimeout, pollInterval, description)
+}
+
+// leftoverPluginsConfigMap returns the tenant's plugins ConfigMap as an
+// operator took it over from the legacy IPP.
+func leftoverPluginsConfigMap(namespace string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        tenant.PayloadProcessingPluginsConfigMapForTenant(namespace),
+			Namespace:   gatewayNamespace,
+			Annotations: map[string]string{tenant.AnnotationManaged: "false"},
+		},
+		// The IPP post-processing key the migration gate recognises.
+		Data: map[string]string{"custom-ipp-config.yaml": "kind: PayloadProcessorConfig\n"},
+	}
+}
+
+// tenantBlockedByPluginsConfigMap creates leftover and a Praxis tenant, and
+// waits until the migration gate refuses to overwrite leftover. Other waits
+// also keep Praxis uninstalled, but they poll, so only the refusal's event
+// shows that the tenant depends on the gate.
+func tenantBlockedByPluginsConfigMap(t *testing.T, c client.Client, namespace string, leftover *corev1.ConfigMap) {
+	t.Helper()
+	require.NoError(t, c.Create(t.Context(), leftover))
+	maas := maasFixture{client: c}
+	maas.existingPraxisTenant(t, namespace)
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		var recorded corev1.EventList
+		require.NoError(collect, c.List(t.Context(), &recorded, client.InNamespace(namespace)))
+		require.True(collect, slices.ContainsFunc(recorded.Items, func(event corev1.Event) bool {
+			return event.Reason == "PluginsMigrationRefused" && event.InvolvedObject.Name == tenant.MaasTenantConfigInstanceName
+		}))
+	}, eventuallyTimeout, pollInterval, "the migration gate must refuse to overwrite the leftover IPP plugins ConfigMap")
+	installed, err := praxisInstalled(t.Context(), c, namespace)
+	require.NoError(t, err)
+	require.False(t, installed, "Praxis installed over a leftover IPP plugins ConfigMap")
 }
 
 func awaitPraxisInstalledWithin(t *testing.T, c client.Client, namespace string, timeout time.Duration) {

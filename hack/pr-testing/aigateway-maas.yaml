@@ -1,0 +1,15 @@
+# Kind smoke fixture for PR build validation.
+# modelsAsAService=Managed deploys maas-controller + ai-gateway-controller.
+# batchGateway stays Removed to keep the Kind surface small.
+apiVersion: components.platform.opendatahub.io/v1alpha1
+kind: AIGateway
+metadata:
+  name: default-aigateway
+  labels:
+    app.kubernetes.io/name: ai-gateway-controller
+    app.kubernetes.io/part-of: pr-build-validation
+spec:
+  batchGateway:
+    managementState: Removed
+  modelsAsAService:
+    managementState: Managed

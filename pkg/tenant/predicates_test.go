@@ -341,8 +341,8 @@ func TestTenantSecretPredicate(t *testing.T) {
 
 func TestPluginsConfigMapPredicate(t *testing.T) {
 	preds := pluginsConfigMapPredicate()
-	owned := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: PayloadProcessingPluginsConfigMapName, Labels: map[string]string{managedByLabel: render.FieldOwner}}}
-	leftover := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: PayloadProcessingPluginsConfigMapName}}
+	owned := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: PayloadProcessingPluginsConfigMapName, Labels: map[string]string{managedByLabel: render.FieldOwner}}}
+	leftover := &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: PayloadProcessingPluginsConfigMapName}}
 
 	if preds.Create(event.CreateEvent{Object: owned}) || preds.Update(updateFor(owned, owned)) {
 		t.Error("write to the controller-owned plugins ConfigMap admitted; want excluded")
@@ -350,12 +350,9 @@ func TestPluginsConfigMapPredicate(t *testing.T) {
 	if !preds.Create(event.CreateEvent{Object: leftover}) || !preds.Update(updateFor(leftover, leftover)) {
 		t.Error("write to a leftover plugins ConfigMap excluded; want admitted")
 	}
-	// IPP data in a ConfigMap carrying this controller's label still blocks
-	// the gate; changing it away must reach the queue.
-	ippOwned := owned.DeepCopy()
-	ippOwned.Data = map[string]string{ippProcessingConfigKey: "kind: PayloadProcessorConfig\n"}
-	if !preds.Update(updateFor(ippOwned, owned)) {
-		t.Error("update away from IPP data on a controller-owned plugins ConfigMap excluded; want admitted")
+	// A change of owner can end the gate's wait or undo a rendered ConfigMap.
+	if !preds.Update(updateFor(leftover, owned)) || !preds.Update(updateFor(owned, leftover)) {
+		t.Error("ownership change of the plugins ConfigMap excluded; want admitted")
 	}
 	// Removing a leftover ends the migration gate's wait; removing ours must
 	// be re-applied.

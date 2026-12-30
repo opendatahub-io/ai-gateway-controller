@@ -82,6 +82,10 @@ type Reconciler struct {
 	// delete+recreate) and for the plugins ConfigMap migration guard (cache
 	// lag can miss a leftover IPP-shaped ConfigMap before ForceOwnership apply).
 	APIReader client.Reader
+	// configMapWatch reads ConfigMap metadata from the informer that feeds the
+	// ConfigMap watches. Client reads ConfigMaps live, so it cannot tell what
+	// the watches have seen. Set by SetupWithManager.
+	configMapWatch client.Reader
 	// ManifestPath is the controller-owned kustomize entrypoint, e.g.
 	// config/manifests/external-model/overlays/odh. It composes the pinned
 	// upstream praxis-extproc tree with controller-specific patches.
@@ -262,16 +266,16 @@ func tenantSecretPredicate() predicate.Funcs {
 // pluginsConfigMapPredicate filters the plugins ConfigMap watch to writes this
 // controller did not make: an IPP-shaped leftover that blocks the
 // RHOAIENG-98846 migration gate belongs to maas-controller or an operator,
-// while this controller's own applies need no second pass. An update away
-// from IPP-shaped data is admitted whoever owns the ConfigMap, since only that
-// change or a delete can end the gate's wait, and this controller never
-// writes IPP-shaped data. Deletes are always admitted: removing a leftover
-// ends the gate's wait, and a removed rendered ConfigMap must be applied again.
+// while this controller's own applies need no second pass. The watch delivers
+// no data, so an update that only removes IPP-shaped data from a ConfigMap
+// with this controller's label is dropped as well; the gate polls for it.
+// Deletes are always admitted: removing a leftover ends the gate's wait, and a
+// removed rendered ConfigMap must be applied again.
 func pluginsConfigMapPredicate() predicate.Funcs {
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool { return notControllerOwned(e.Object) },
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return notControllerOwned(e.ObjectNew) || ippShapedConfigMap(e.ObjectOld)
+			return notControllerOwned(e.ObjectOld) || notControllerOwned(e.ObjectNew)
 		},
 		GenericFunc: func(e event.GenericEvent) bool { return notControllerOwned(e.Object) },
 		DeleteFunc:  func(event.DeleteEvent) bool { return true },
@@ -288,6 +292,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.GetFieldIndexer().IndexField(context.Background(), NewMaasTenantConfig(), pluginsConfigMapIndex, indexMaasTenantConfigByPluginsConfigMap); err != nil {
 		return fmt.Errorf("index MaasTenantConfigs by plugins ConfigMap name: %w", err)
 	}
+	r.configMapWatch = mgr.GetCache()
 	return ctrl.NewControllerManagedBy(mgr).
 		For(NewMaasTenantConfig(), builder.WithPredicates(preds["maastenantconfig"])).
 		Watches(
@@ -301,8 +306,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(preds["externalprovider"])).
 		WatchesMetadata(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.maasTenantConfigForNamespace),
 			builder.WithPredicates(tenantSecretPredicate())).
-		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.maasTenantConfigForRoutingOverlay)).
-		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.maasTenantConfigForPluginsConfigMap),
+		// Metadata-only, see ClientCacheOptions.
+		WatchesMetadata(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.maasTenantConfigForRoutingOverlay)).
+		WatchesMetadata(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.maasTenantConfigForPluginsConfigMap),
 			builder.WithPredicates(pluginsConfigMapPredicate())).
 		Watches(&aigatewayv1alpha1.AIGuardrail{},
 			handler.EnqueueRequestsFromMapFunc(r.maasTenantConfigForNamespace),
@@ -317,13 +323,6 @@ func (r *Reconciler) maasTenantConfigForRoutingOverlay(ctx context.Context, obj 
 		return nil
 	}
 	return r.maasTenantConfigForNamespace(ctx, obj)
-}
-
-// ippShapedConfigMap reports whether obj is a ConfigMap holding legacy IPP
-// plugin configuration.
-func ippShapedConfigMap(obj client.Object) bool {
-	cm, ok := obj.(*corev1.ConfigMap)
-	return ok && isIPPPluginsConfigMapData(cm.Data)
 }
 
 // pluginsConfigMapIndex indexes MaasTenantConfigs by the name of the plugins
@@ -926,8 +925,10 @@ func (r *Reconciler) advanceHandover(
 // plugins ConfigMap watch, but only once the informer holds the version that
 // refused. A ConfigMap the informer never saw, such as one created during a
 // watch gap, produces no delete event even after a relist, so until the cache
-// catches up the gate polls. Since nothing repeats a refusal once it waits on
-// events, it is also reported as a Warning event on the MaasTenantConfig.
+// catches up the gate polls. It also polls while the ConfigMap carries this
+// controller's label, since pluginsConfigMapPredicate drops those updates.
+// Since nothing repeats a refusal once it waits on events, it is also reported
+// as a Warning event on the MaasTenantConfig.
 func (r *Reconciler) pluginsMigrationGateResult(ctx context.Context, log logr.Logger, mtc *unstructured.Unstructured, err error) (ctrl.Result, error) {
 	refusal, ok := errors.AsType[*pluginsMigrationRefusedError](err)
 	if !ok {
@@ -937,15 +938,16 @@ func (r *Reconciler) pluginsMigrationGateResult(ctx context.Context, log logr.Lo
 	if r.Recorder != nil {
 		r.Recorder.Eventf(mtc, nil, corev1.EventTypeWarning, reasonPluginsMigrationRefused, applyPraxisAction, "%s", err.Error())
 	}
-	cached := &corev1.ConfigMap{}
-	err = r.Client.Get(ctx, refusal.key, cached)
+	watched := &metav1.PartialObjectMetadata{}
+	watched.SetGroupVersionKind(gvkConfigMap)
+	err = r.configMapWatch.Get(ctx, refusal.key, watched)
 	if apierrors.IsNotFound(err) {
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	}
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("read cached plugins ConfigMap %s: %w", refusal.key, err)
 	}
-	if cached.ResourceVersion != refusal.resourceVersion {
+	if watched.ResourceVersion != refusal.resourceVersion || !notControllerOwned(watched) {
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	}
 	return ctrl.Result{}, nil

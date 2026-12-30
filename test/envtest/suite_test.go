@@ -11,6 +11,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/opendatahub-io/ai-gateway-controller/pkg/consumerportal"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/controller"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/guardrail"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/tenant"
@@ -46,7 +47,7 @@ const (
 	gatewayNamespace = "tenant-gateways"
 )
 
-// startControlPlane registers both controllers as cmd/manager does. Scenarios use
+// startControlPlane registers the controllers as cmd/manager does. Scenarios use
 // the returned admin client to act as users and as the external MaaS controller.
 //
 //nolint:ireturn // controller-runtime exposes clients through client.Client.
@@ -61,6 +62,7 @@ func startControlPlane(t *testing.T, configure ...func(*controller.Reconciler)) 
 			MaaSAPIRouteNameBase: "maas-api-route",
 			ResyncInterval:       time.Minute,
 			Log:                  mgr.GetLogger().WithName("tenant"),
+			Recorder:             mgr.GetEventRecorder("tenant"),
 		}
 		require.NoError(t, tenantController.SetupWithManager(mgr))
 		modelController := &controller.Reconciler{
@@ -85,5 +87,16 @@ func startControlPlane(t *testing.T, configure ...func(*controller.Reconciler)) 
 			Recorder:       mgr.GetEventRecorder("aiguardrail"),
 		}
 		require.NoError(t, guardrailController.SetupWithManager(mgr))
+		portalController := &consumerportal.Reconciler{
+			Client:                mgr.GetClient(),
+			APIReader:             mgr.GetAPIReader(),
+			ManifestPath:          filepath.Join(repoRoot, "config/manifests/consumer-portal/base"),
+			OpenShiftManifestPath: filepath.Join(repoRoot, "config/manifests/consumer-portal/openshift"),
+			Image:                 "quay.io/example/kube-auth-proxy:test",
+			AuthorinoNamespace:    consumerportal.DefaultAuthorinoNamespace,
+			ResyncInterval:        time.Minute,
+			Log:                   mgr.GetLogger().WithName("consumer-portal"),
+		}
+		require.NoError(t, portalController.SetupWithManager(mgr))
 	})
 }

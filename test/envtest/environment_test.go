@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,11 +15,15 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/watch"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	controllerconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -27,13 +32,56 @@ import (
 
 	aigatewayv1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/aigateway/v1alpha1"
 	inferencev1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/inference/v1alpha1"
+	"github.com/opendatahub-io/ai-gateway-controller/pkg/consumerportal"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/render"
+	"github.com/opendatahub-io/ai-gateway-controller/pkg/tenant"
 )
 
 // controllerIdentity is the ServiceAccount bound by the shipped ClusterRoleBinding.
 var controllerIdentity = envtest.User{
 	Name:   "system:serviceaccount:opendatahub:ai-gateway-controller",
 	Groups: []string{"system:serviceaccounts", "system:serviceaccounts:opendatahub", "system:authenticated"},
+}
+
+// configMapEvents delays the manager's ConfigMap watch events while a test
+// holds the write lock, as an interrupted watch does.
+var configMapEvents sync.RWMutex
+
+func delayWatch(source toolscache.ListerWatcher) *toolscache.ListWatch {
+	withContext := toolscache.ToListerWatcherWithContext(source)
+	return &toolscache.ListWatch{
+		ListWithContextFunc: withContext.ListWithContext,
+		WatchFuncWithContext: func(ctx context.Context, options metav1.ListOptions) (watch.Interface, error) {
+			events, err := withContext.WatchWithContext(ctx, options)
+			if err != nil {
+				return nil, err
+			}
+			return watch.Filter(events, func(event watch.Event) (watch.Event, bool) {
+				configMapEvents.RLock()
+				defer configMapEvents.RUnlock()
+				return event, true
+			}), nil
+		},
+	}
+}
+
+// metadataOnlyConfigMaps returns the cache options of cmd/manager, extended to
+// fail the test when the manager starts an informer for ConfigMap data,
+// including one that a cached read starts later. Such an informer holds every
+// ConfigMap in the cluster.
+func metadataOnlyConfigMaps(t *testing.T) cache.Options {
+	t.Helper()
+	return cache.Options{
+		ByObject: consumerportal.CacheByObject(),
+		NewInformer: func(source toolscache.ListerWatcher, obj runtime.Object, resync time.Duration, indexers toolscache.Indexers) toolscache.SharedIndexInformer {
+			_, typed := obj.(*corev1.ConfigMap)
+			if typed || obj.GetObjectKind().GroupVersionKind() == corev1.SchemeGroupVersion.WithKind("ConfigMap") {
+				assert.IsType(t, &metav1.PartialObjectMetadata{}, obj, "the manager caches the data of every ConfigMap in the cluster")
+				source = delayWatch(source)
+			}
+			return toolscache.NewSharedIndexInformer(source, obj, resync, indexers)
+		},
+	}
 }
 
 func TestMain(m *testing.M) {
@@ -103,12 +151,14 @@ func startEnvironment(t *testing.T, setupControllers func(ctrl.Manager)) client.
 		Scheme: scheme,
 		// As in cmd/manager: unstructured reads go through the informer cache,
 		// so the suite sees the same cache lag the controllers do.
-		Client:                  client.Options{Cache: &client.CacheOptions{Unstructured: true}},
+		Client:                  client.Options{Cache: tenant.ClientCacheOptions()},
+		Cache:                   metadataOnlyConfigMaps(t),
 		Logger:                  testr.New(t),
 		Metrics:                 metricsserver.Options{BindAddress: "0"},
 		GracefulShutdownTimeout: ptr.To(5 * time.Second),
 		// Controller names persist globally; allow go test -count to start a fresh manager.
-		Controller: controllerconfig.Controller{SkipNameValidation: ptr.To(true)},
+		// A recovered panic would only show up as a retried reconcile.
+		Controller: controllerconfig.Controller{SkipNameValidation: ptr.To(true), RecoverPanic: ptr.To(false)},
 	})
 	require.NoError(t, err)
 	// Wait for the binding to propagate before starting the controller watches.

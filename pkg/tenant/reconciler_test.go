@@ -1101,9 +1101,11 @@ func TestReconcileBlockedPluginsMigrationWaitsForEvent(t *testing.T) {
 		Data: map[string]string{ippProcessingConfigKey: "kind: PayloadProcessorConfig\n"},
 	}
 	rec := &recorder{}
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, leftover, newGateway("my-gateway", DefaultAITenantName)).WithInterceptorFuncs(rec.funcs()).Build()
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc.DeepCopy(), aitenant.DeepCopy(), newGateway("my-gateway", DefaultAITenantName)).WithInterceptorFuncs(rec.funcs()).Build()
+	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, leftover.DeepCopy(), newGateway("my-gateway", DefaultAITenantName)).Build()
 
-	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", MaaSAPIRouteNameBase: "maas-api-route", ResyncInterval: time.Minute, Recorder: eventRecorder}
+	r := &Reconciler{Client: fakeClient, APIReader: liveClient, ManifestPath: manifestPath, Image: "img", MaaSAPIRouteNameBase: "maas-api-route", ResyncInterval: time.Minute, Recorder: eventRecorder}
+	r.configMapWatch = fake.NewClientBuilder().WithScheme(scheme).WithObjects(leftover).Build()
 	res, err := r.Reconcile(t.Context(), mtcRequest(DefaultAITenantName))
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -1143,10 +1145,11 @@ func TestReconcileBlockedPluginsMigrationPollsUntilCacheHoldsIt(t *testing.T) {
 		Data: map[string]string{ippProcessingConfigKey: "kind: PayloadProcessorConfig\n"},
 	}
 	rec := &recorder{}
-	cacheClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc.DeepCopy(), aitenant.DeepCopy(), newGateway("my-gateway", DefaultAITenantName)).WithInterceptorFuncs(rec.funcs()).Build()
-	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, leftover, newGateway("my-gateway", DefaultAITenantName)).Build()
+	cacheClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc.DeepCopy(), aitenant.DeepCopy(), newGateway("my-gateway", DefaultAITenantName)).Build()
+	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, leftover, newGateway("my-gateway", DefaultAITenantName)).WithInterceptorFuncs(rec.funcs()).Build()
 
-	r := &Reconciler{Client: cacheClient, APIReader: liveClient, ManifestPath: manifestPath, Image: "img", MaaSAPIRouteNameBase: "maas-api-route", ResyncInterval: time.Minute}
+	r := &Reconciler{Client: liveClient, APIReader: liveClient, ManifestPath: manifestPath, Image: "img", MaaSAPIRouteNameBase: "maas-api-route", ResyncInterval: time.Minute}
+	r.configMapWatch = cacheClient
 	res, err := r.Reconcile(t.Context(), mtcRequest(DefaultAITenantName))
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -1176,8 +1179,8 @@ func TestReconcileBlockedPluginsMigrationPollsOnStaleCacheVersion(t *testing.T) 
 		Data: map[string]string{ippProcessingConfigKey: "kind: PayloadProcessorConfig\n"},
 	}
 	rec := &recorder{}
-	cacheClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc.DeepCopy(), aitenant.DeepCopy(), leftover.DeepCopy(), newGateway("my-gateway", DefaultAITenantName)).WithInterceptorFuncs(rec.funcs()).Build()
-	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, leftover, newGateway("my-gateway", DefaultAITenantName)).Build()
+	cacheClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc.DeepCopy(), aitenant.DeepCopy(), leftover.DeepCopy(), newGateway("my-gateway", DefaultAITenantName)).Build()
+	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, leftover, newGateway("my-gateway", DefaultAITenantName)).WithInterceptorFuncs(rec.funcs()).Build()
 	// The live ConfigMap moves on; the cache still holds the previous version.
 	current := &corev1.ConfigMap{}
 	if err := liveClient.Get(t.Context(), client.ObjectKeyFromObject(leftover), current); err != nil {
@@ -1188,13 +1191,43 @@ func TestReconcileBlockedPluginsMigrationPollsOnStaleCacheVersion(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	r := &Reconciler{Client: cacheClient, APIReader: liveClient, ManifestPath: manifestPath, Image: "img", MaaSAPIRouteNameBase: "maas-api-route", ResyncInterval: time.Minute}
+	r := &Reconciler{Client: liveClient, APIReader: liveClient, ManifestPath: manifestPath, Image: "img", MaaSAPIRouteNameBase: "maas-api-route", ResyncInterval: time.Minute}
+	r.configMapWatch = cacheClient
 	res, err := r.Reconcile(t.Context(), mtcRequest(DefaultAITenantName))
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
 	if res.RequeueAfter != constants.NotReadyRequeueInterval {
 		t.Fatalf("RequeueAfter = %v, want %v while the cache holds an older version", res.RequeueAfter, constants.NotReadyRequeueInterval)
+	}
+}
+
+// TestReconcileBlockedPluginsMigrationPollsOnOwnedConfigMap covers IPP data in
+// a ConfigMap with this controller's label: the plugins ConfigMap watch drops
+// its updates, so only the poll finds out that the data was removed.
+func TestReconcileBlockedPluginsMigrationPollsOnOwnedConfigMap(t *testing.T) {
+	requireManifests(t)
+	scheme := mtcSchemeForTests()
+	mtc := withMTCFinalizer(withMarker(newMTC(DefaultAITenantName, "", PayloadProcessingBackendPraxis, DefaultAITenantName, "ai-tenants"), PayloadProcessingStatusSteady))
+	aitenant := newAITenantOwner(DefaultAITenantName, "ai-tenants", AITenantPhaseActive, "my-gateway", DefaultAITenantName, DefaultAITenantName)
+	leftover := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      PayloadProcessingPluginsConfigMapForTenant(""),
+			Namespace: DefaultAITenantName,
+			Labels:    map[string]string{managedByLabel: render.FieldOwner},
+		},
+		Data: map[string]string{ippProcessingConfigKey: "kind: PayloadProcessorConfig\n"},
+	}
+	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, leftover.DeepCopy(), newGateway("my-gateway", DefaultAITenantName)).Build()
+
+	r := &Reconciler{Client: liveClient, APIReader: liveClient, ManifestPath: manifestPath, Image: "img", MaaSAPIRouteNameBase: "maas-api-route", ResyncInterval: time.Minute}
+	r.configMapWatch = fake.NewClientBuilder().WithScheme(scheme).WithObjects(leftover).Build()
+	res, err := r.Reconcile(t.Context(), mtcRequest(DefaultAITenantName))
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if res.RequeueAfter != constants.NotReadyRequeueInterval {
+		t.Fatalf("RequeueAfter = %v, want %v while the refusing ConfigMap carries our label", res.RequeueAfter, constants.NotReadyRequeueInterval)
 	}
 }
 
@@ -1216,7 +1249,7 @@ func TestReconcileBlockedPluginsMigrationReturnsCacheErrors(t *testing.T) {
 	cacheErr := errors.New("informer not synced")
 	funcs := (&recorder{}).funcs()
 	funcs.Get = func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-		if _, ok := obj.(*corev1.ConfigMap); ok && key.Name == PayloadProcessingPluginsConfigMapForTenant("") {
+		if _, ok := obj.(*metav1.PartialObjectMetadata); ok && key.Name == PayloadProcessingPluginsConfigMapForTenant("") {
 			return cacheErr
 		}
 		return c.Get(ctx, key, obj, opts...)
@@ -1224,7 +1257,8 @@ func TestReconcileBlockedPluginsMigrationReturnsCacheErrors(t *testing.T) {
 	cacheClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc.DeepCopy(), aitenant.DeepCopy(), newGateway("my-gateway", DefaultAITenantName)).WithInterceptorFuncs(funcs).Build()
 	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, leftover, newGateway("my-gateway", DefaultAITenantName)).Build()
 
-	r := &Reconciler{Client: cacheClient, APIReader: liveClient, ManifestPath: manifestPath, Image: "img", MaaSAPIRouteNameBase: "maas-api-route", ResyncInterval: time.Minute}
+	r := &Reconciler{Client: liveClient, APIReader: liveClient, ManifestPath: manifestPath, Image: "img", MaaSAPIRouteNameBase: "maas-api-route", ResyncInterval: time.Minute}
+	r.configMapWatch = cacheClient
 	if _, err := r.Reconcile(t.Context(), mtcRequest(DefaultAITenantName)); !errors.Is(err, cacheErr) {
 		t.Fatalf("err = %v, want the cached read error", err)
 	}
@@ -1393,6 +1427,7 @@ func TestReconcileClaimDoesNotApplyRevokedForce(t *testing.T) {
 
 	eventRecorder := events.NewFakeRecorder(10)
 	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", MaaSAPIRouteNameBase: "maas-api-route", ResyncInterval: time.Minute, Recorder: eventRecorder}
+	r.configMapWatch = fakeClient
 
 	// The claim pass: the retried claim wins, and the pass ends without applying.
 	if _, err := r.Reconcile(t.Context(), mtcRequest(DefaultAITenantName)); err != nil {

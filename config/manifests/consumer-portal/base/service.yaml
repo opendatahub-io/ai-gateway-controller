@@ -7,6 +7,9 @@ metadata:
     app.kubernetes.io/part-of: maas-consumer-portal
   annotations:
     service.beta.openshift.io/serving-cert-secret-name: maas-consumer-portal-auth-proxy-tls
+    # Namespace is applied by pkg/consumerportal Render SetNamespace.
+    # Re-arm: delete when lint corpus is post-render.
+    ignore-check.kube-linter.io/use-namespace: "namespace omitted by design; Render SetNamespace at apply"
 spec:
   selector:
     app.kubernetes.io/name: maas-consumer-portal-auth-proxy

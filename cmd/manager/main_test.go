@@ -18,11 +18,20 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 )
 
@@ -117,6 +126,46 @@ func TestApplyLogDevelopmentUnsetLeavesDefault(t *testing.T) {
 	}
 	if buf.Len() != 0 {
 		t.Fatalf("stderr write on unset: %q", buf.String())
+	}
+}
+
+var errReadFromCache = errors.New("read from the cache")
+
+type unusableCache struct{ client.Reader }
+
+func (unusableCache) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
+	return errReadFromCache
+}
+
+// A cached ConfigMap read starts an informer that holds the data of every
+// ConfigMap in the cluster.
+func TestManagerReadsConfigMapsFromTheAPIServer(t *testing.T) {
+	// Given the manager's client, with a cache that fails every read.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"overlay","namespace":"tenant"}}`)
+	}))
+	t.Cleanup(server.Close)
+	options := managerOptions()
+	options.Client.Cache.Reader = unusableCache{}
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(corev1.SchemeGroupVersion.WithKind("ConfigMap"), meta.RESTScopeNamespace)
+	c, err := client.New(&rest.Config{Host: server.URL}, client.Options{Scheme: options.Scheme, Mapper: mapper, Cache: options.Client.Cache})
+	if err != nil {
+		t.Fatal(err)
+	}
+	untyped := &unstructured.Unstructured{}
+	untyped.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMap"))
+
+	for _, configMap := range []client.Object{&corev1.ConfigMap{}, untyped} {
+		// When a controller reads a ConfigMap, then the API server answers.
+		if err := c.Get(t.Context(), client.ObjectKey{Namespace: "tenant", Name: "overlay"}, configMap); err != nil {
+			t.Errorf("get %T: %v", configMap, err)
+		}
+	}
+	// Other kinds are still read from the cache.
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: "tenant", Name: "svc"}, &corev1.Service{}); !errors.Is(err, errReadFromCache) {
+		t.Errorf("get Service: %v, want a cached read", err)
 	}
 }
 

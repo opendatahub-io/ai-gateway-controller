@@ -1,0 +1,20 @@
+# sa-subject-exists negative control: must stay SILENT.
+# Namespace-less RoleBinding + namespace-less ServiceAccount with the same
+# name share an effective namespace (PostRender / unqualified subject rules).
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: worker
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rb-both-ns-absent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: some-role
+subjects:
+  - kind: ServiceAccount
+    name: worker

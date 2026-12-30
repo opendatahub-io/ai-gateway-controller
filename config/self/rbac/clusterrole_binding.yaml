@@ -2,6 +2,16 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
   name: ai-gateway-controller-rolebinding
+  annotations:
+    # Expected: controller creates per-tenant ExtProc Deployments (and related
+    # workloads). Re-arm: delete this key once RBAC is re-scoped or the check is
+    # replaced with a narrower custom signal.
+    ignore-check.kube-linter.io/access-to-create-pods: "expected: creates per-tenant ExtProc Deployments"
+    # Mutes access-to-secrets for this binding: ClusterRole grants cluster-wide
+    # Secret get/list/watch/create/patch/delete. RBAC cannot scope those verbs to
+    # agc-cred-* names; controller code applies that limit. Re-arm: delete this
+    # key when credential handling no longer needs those Secret verbs.
+    ignore-check.kube-linter.io/access-to-secrets: "cluster-wide Secret get/list/watch/create/patch/delete (RBAC cannot scope to agc-cred-*); controller limits copies by name/ownership in code"
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole

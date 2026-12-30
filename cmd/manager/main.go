@@ -19,6 +19,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/fips140"
 	"errors"
 	"flag"
 	"fmt"
@@ -144,6 +145,7 @@ func main() {
 	_ = flag.CommandLine.Parse(args)
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	setMemoryLimit(os.DirFS("/"), fipsMemory(fips140.Enabled(), fips140.Version()))
 	if len(droppedFlags) > 0 {
 		// Logged after SetLogger: ctrl.Log is a null sink until then. Only flag
 		// names are recorded — a value may be a credential, and the log is read
@@ -167,15 +169,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Scheme:                 clientgoscheme.Scheme,
-		Client:                 client.Options{Cache: &client.CacheOptions{Unstructured: true}},
-		Cache:                  cache.Options{ByObject: consumerportal.CacheByObject()},
-		Metrics:                buildMetricsServerOptions(metricsAddr, metricsSecure),
-		HealthProbeBindAddress: probeAddr,
-		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "ai-gateway-controller-leader.opendatahub.io",
-	})
+	options := managerOptions()
+	options.Metrics = buildMetricsServerOptions(metricsAddr, metricsSecure)
+	options.HealthProbeBindAddress = probeAddr
+	options.LeaderElection = enableLeaderElection
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), options)
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
 		os.Exit(1)
@@ -255,6 +253,16 @@ func main() {
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
+	}
+}
+
+// managerOptions returns the manager options that no flag changes.
+func managerOptions() ctrl.Options {
+	return ctrl.Options{
+		Scheme:           clientgoscheme.Scheme,
+		Client:           client.Options{Cache: tenant.ClientCacheOptions()},
+		Cache:            cache.Options{ByObject: consumerportal.CacheByObject()},
+		LeaderElectionID: "ai-gateway-controller-leader.opendatahub.io",
 	}
 }
 

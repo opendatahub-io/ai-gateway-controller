@@ -20,14 +20,15 @@ For a focused run:
 make test-envtest ENVTEST_FLAGS='-race -count=1 -timeout=3m -v -run TestControlPlane/adding_an_external_model'
 ```
 
-The suite starts both controllers through their production `SetupWithManager`
+The suite starts all controllers through their production `SetupWithManager`
 methods, with real watches, cache and workqueues. `suite_test.go` contains the
 controller wiring; `environment_test.go` owns startup, permissions and cleanup.
 Their identity uses the ServiceAccount, ClusterRole and binding rendered from
 `config/self/default`,
 so reconciliation exercises the shipped RBAC. Like OpenShift, the API server
 enforces owner-reference permissions. The manager stops before the
-API server, including on failure. The current kubeconfig is never used.
+API server, including on failure. A panic is not recovered and leaves the API
+server and etcd running. The current kubeconfig is never used.
 
 ## Contracts covered
 
@@ -56,7 +57,12 @@ API server, including on failure. The current kubeconfig is never used.
   cleanup-complete`, faster than any requeue.
 - A Praxis tenant blocked by a leftover IPP-shaped plugins ConfigMap stays
   uninstalled, then installs within five seconds of that ConfigMap being
-  deleted.
+  deleted. The next poll ends the wait where no event does: when IPP data is
+  removed from a ConfigMap that carries this controller's label, and when a
+  ConfigMap is created and deleted while the watch is interrupted.
+- The controllers watch ConfigMaps as metadata. An informer that caches their
+  data fails the suite, also when a cached read starts it in the middle of a
+  scenario.
 - The shipped controller identity may create, patch and delete Secrets in a
   tenant namespace for its credential copies, and read ReferenceGrants in a
   provider namespace and across all namespaces. It can read Gateways in the
@@ -68,6 +74,12 @@ API server, including on failure. The current kubeconfig is never used.
   A typed fixture is converted to unstructured input and only its timeout is
   replaced with a raw string, so validation happens on the server.
 - Guardrail admission rejects a guardrail that sets no provider.
+- For a Praxis tenant with an ExternalModel and an attached guardrail, the
+  reconciled gateway EnvoyFilters have strictly increasing positive priorities
+  (`shared < external-model-filters < external-model-routes`), apply their
+  `HTTP_FILTER` patches so shared `ipp-pre` / `ipp` run ahead of
+  `external-model-pre` / `external-model` across all Kuadrant auth anchors, and
+  layer per-route overrides on top of the ExternalModel route-wide default disable.
 
 Tests use Go's `testing` package and testify. The scenario states its
 preconditions, user action and expected outcome. Small typed builders describe

@@ -8,6 +8,12 @@ metadata:
   labels:
     control-plane: ai-gateway-controller
     app: ai-gateway-controller
+  annotations:
+    # params.env ships :odh-stable as a local/ODH substitution placeholder;
+    # production digests are injected by ai-gateway-operator / ODH related images.
+    # Re-arm: delete this key after params.env (or AIGO) pins a digest.
+    # Follow-up: digest-pin via AIGO/params.
+    ignore-check.kube-linter.io/mutable-tag: "params.env :odh-stable placeholder; digest pin via AIGO/params (follow-up)"
 spec:
   selector:
     matchLabels:
@@ -95,7 +101,7 @@ spec:
         resources:
           limits:
             cpu: 500m
-            memory: 256Mi
+            memory: 512Mi
           requests:
             cpu: 10m
             memory: 64Mi
