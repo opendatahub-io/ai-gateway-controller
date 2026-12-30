@@ -80,6 +80,41 @@ const (
 	// PayloadProcessingBackendIPP to opt back into maas-controller legacy IPP.
 	AnnotationPayloadProcessingType = "maas.opendatahub.io/payload-processing-type"
 
+	// AnnotationMeteringFailOpen controls admission behavior when Redis cannot
+	// be read. "true" admits the request; anything else (the default) fails
+	// closed.
+	AnnotationMeteringFailOpen = "maas.opendatahub.io/metering-fail-open"
+
+	// AnnotationMeteringTimeout bounds one admission read in milliseconds.
+	AnnotationMeteringTimeout = "maas.opendatahub.io/metering-timeout-ms"
+
+	// DefaultMeteringTimeoutMS is the admission read timeout when the tenant
+	// does not override it.
+	DefaultMeteringTimeoutMS = 50
+
+	// MeteringCredentialDir is the read-only mount path for the tenant's Redis
+	// credential inside the Praxis pod.
+	MeteringCredentialDir = "/etc/praxis/metering" //nolint:gosec // fixed non-secret mount path
+
+	// MeteringRedisURLFile is the mounted file name the admission filter reads.
+	MeteringRedisURLFile = "redis-url"
+
+	// MeteringRedisReadSecretName is the single shared read-only secret used by
+	// every proxy. It holds the endpoint URL and the shared read credential;
+	// tenancy is soft, so there is no per-tenant Redis user.
+	MeteringRedisReadSecretName = "metering-redis-read" //nolint:gosec // secret name, not a credential value
+
+	// meteringSecretVolumeName is the Pod volume carrying the shared secret.
+	meteringSecretVolumeName = "metering-credentials" //nolint:gosec // volume name, not a credential value
+
+	// meteringRedisPort is the Redis port the admission reads need egress to.
+	meteringRedisPort int64 = 6379
+
+	// MeteringRedisUsernameFile and MeteringRedisPasswordFile are the mounted
+	// file names for the shared read credential.
+	MeteringRedisUsernameFile = "redis-username"
+	MeteringRedisPasswordFile = "redis-password"
+
 	// AnnotationPayloadProcessingStatus coordinates the payload-processing
 	// backend swap handshake with maas-controller. It lives only on
 	// MaasTenantConfig (mirrors maas-controller's tenantreconcile.
