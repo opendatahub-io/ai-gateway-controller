@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/consumerportal"
+	"github.com/opendatahub-io/ai-gateway-controller/pkg/tenant"
 )
 
 const wantFallbackImage = "quay.io/opendatahub/odh-praxis-extproc@sha256:6beb7981e3d126b038e7d5a7fb52ba16fa73aebb97cd495ba274791c053e82f7"
@@ -208,13 +209,18 @@ func TestBuildMetricsServerOptionsInsecure(t *testing.T) {
 	}
 }
 
-// TestManagerCacheByObjectKeepsDeploymentManagedFieldStrip verifies that
-// widening the Deployment watch for praxis still strips managed fields,
-// while Pods stay scoped to the consumer-portal auth proxy.
-func TestManagerCacheByObjectKeepsDeploymentManagedFieldStrip(t *testing.T) {
+// TestManagerCacheByObjectScopesDeploymentsToManagedBy verifies that the
+// Deployment informer covers portal and praxis children without caching every
+// Deployment in the cluster, while Pods stay scoped to the auth proxy and
+// managed fields stay stripped.
+func TestManagerCacheByObjectScopesDeploymentsToManagedBy(t *testing.T) {
 	byObject := managerCacheByObject()
 	proxyLabels := labels.Set{"app.kubernetes.io/name": consumerportal.AuthProxyName}
 	otherLabels := labels.Set{"app.kubernetes.io/name": "something-else"}
+	portalDeploy := labels.Set{tenant.LabelManagedBy: tenant.ManagedByAIGatewayController}
+	praxisDeploy := labels.Set{tenant.LabelManagedBy: "gateway-controller"}
+	foreignDeploy := labels.Set{tenant.LabelManagedBy: "someone-else"}
+	unlabeledDeploy := labels.Set{"app.kubernetes.io/name": consumerportal.AuthProxyName}
 
 	seen := map[string]bool{}
 	for object, config := range byObject {
@@ -222,8 +228,12 @@ func TestManagerCacheByObjectKeepsDeploymentManagedFieldStrip(t *testing.T) {
 		seen[kind] = true
 		switch object.(type) {
 		case *appsv1.Deployment:
-			if config.Label != nil {
-				t.Errorf("Deployment cache selector %v, want unscoped (nil Label)", config.Label)
+			if config.Label == nil ||
+				!config.Label.Matches(portalDeploy) ||
+				!config.Label.Matches(praxisDeploy) ||
+				config.Label.Matches(foreignDeploy) ||
+				config.Label.Matches(unlabeledDeploy) {
+				t.Errorf("Deployment cache selector %v, want managed-by in (ai-gateway-controller, gateway-controller)", config.Label)
 			}
 			if config.Transform == nil {
 				t.Error("Deployment Transform is nil, want TransformStripManagedFields")

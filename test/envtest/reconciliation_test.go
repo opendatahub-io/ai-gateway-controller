@@ -125,6 +125,29 @@ func TestControlPlane(t *testing.T) {
 		awaitPraxisInstalledWithin(t, c, namespace, eventTimeout)
 	})
 
+	t.Run("two tenants get praxis-core Proxies and switching one away deletes only that Proxy", func(t *testing.T) {
+		// Covers ensureTenantPraxisProxy + embedded praxis core (Deployment/
+		// Service). Soft-fail alone would keep this suite green without a
+		// registered Proxy kind; this scenario fails closed if core is absent.
+		const alpha, beta = "proxy-alpha", "proxy-beta"
+		maas := maasFixture{client: c}
+		maas.existingPraxisTenant(t, alpha)
+		maas.existingPraxisTenant(t, beta)
+		awaitPraxisInstalled(t, c, alpha)
+		awaitPraxisInstalled(t, c, beta)
+		awaitTenantPraxisProxyReady(t, c, alpha)
+		awaitTenantPraxisProxyReady(t, c, beta)
+
+		annotateTenantConfig(t, c, alpha, tenant.AnnotationPayloadProcessingType, tenant.PayloadProcessingBackendIPP)
+		awaitTenantPraxisProxyGone(t, c, alpha)
+		awaitTenantConfigState(t, c, alpha, "cleanup-complete after switch-away",
+			func(mtc *unstructured.Unstructured) bool {
+				return mtc.GetAnnotations()[tenant.AnnotationPayloadProcessingStatus] == tenant.PayloadProcessingStatusCleanupComplete
+			})
+		// Beta must keep its Proxy and praxis-core children.
+		awaitTenantPraxisProxyReady(t, c, beta)
+	})
+
 	t.Run("a tenant blocked by a leftover IPP plugins ConfigMap installs Praxis once it is removed", func(t *testing.T) {
 		// Given a leftover IPP plugins ConfigMap an operator has taken over,
 		// left behind by a raced handoff.

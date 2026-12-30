@@ -43,12 +43,11 @@ wholesale.
 
 Instead `managerCacheByObject()`:
 
-1. Keeps consumer-portal **Pod** label scoping
-2. **Drops** portal **Deployment** label scoping so praxis-owned Deployments
-   remain visible, but keeps `TransformStripManagedFields` on that wider
-   Deployment watch
+1. Keeps consumer-portal **Pod** label scoping (`app.kubernetes.io/name`)
+2. Scopes **Deployment** to
+   `app.kubernetes.io/managed-by in (ai-gateway-controller, gateway-controller)`
+   so portal auth-proxy and praxis Proxy children stay visible without caching
+   every Deployment in the cluster; keeps `TransformStripManagedFields`
 3. Installs Secret annotation/managedFields stripping and ServiceAccount
    managedFields stripping for the cluster-wide metadata watches praxis
    registers
-
-Review later whether a merged selector / upstream helper is worth it.

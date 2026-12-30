@@ -32,6 +32,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/labels"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -297,15 +298,19 @@ func praxisClientCacheOptions() *client.CacheOptions {
 
 // managerCacheByObject merges this controller's cache scopes with the
 // metadata transforms praxis core needs for its cluster-wide Secret and
-// ServiceAccount watches. Deployments drop the consumer-portal label
-// selector so praxis-owned Deployments remain visible, but keep
-// TransformStripManagedFields so the wider watch does not retain unused
-// managed fields across the cluster.
+// ServiceAccount watches. Deployments use a managed-by selector that covers
+// both consumer-portal (ai-gateway-controller) and praxis-owned
+// (gateway-controller) children, instead of an unscoped watch that would
+// cache every Deployment in the cluster. TransformStripManagedFields is kept
+// so those entries do not retain unused managed fields.
 func managerCacheByObject() map[client.Object]cache.ByObject {
 	byObject := make(map[client.Object]cache.ByObject, 4)
 	for obj, cfg := range consumerportal.CacheByObject() {
 		if _, isDeploy := obj.(*appsv1.Deployment); isDeploy {
-			byObject[obj] = cache.ByObject{Transform: cache.TransformStripManagedFields()}
+			byObject[obj] = cache.ByObject{
+				Label:     deploymentCacheSelector(),
+				Transform: cache.TransformStripManagedFields(),
+			}
 			continue
 		}
 		byObject[obj] = cfg
@@ -313,6 +318,21 @@ func managerCacheByObject() map[client.Object]cache.ByObject {
 	byObject[&corev1.Secret{}] = cache.ByObject{Transform: stripSecretMetadata}
 	byObject[&corev1.ServiceAccount{}] = cache.ByObject{Transform: cache.TransformStripManagedFields()}
 	return byObject
+}
+
+// deploymentCacheSelector limits the Deployment informer to objects this
+// manager reconciles: portal auth-proxy Deployments
+// (managed-by=ai-gateway-controller) and praxis Proxy children
+// (managed-by=gateway-controller).
+func deploymentCacheSelector() labels.Selector {
+	// LabelManagedBy / ManagedByAIGatewayController are package constants;
+	// Parse only fails if those strings were empty.
+	sel, err := labels.Parse(tenant.LabelManagedBy + " in (" +
+		tenant.ManagedByAIGatewayController + ",gateway-controller)")
+	if err != nil {
+		panic(fmt.Sprintf("deployment cache selector: %v", err))
+	}
+	return sel
 }
 
 // stripSecretMetadata drops annotations and managedFields from cached Secret

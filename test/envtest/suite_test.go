@@ -11,6 +11,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	praxiscore "github.com/praxis-proxy/gateway-controller/pkg/controller/praxis"
+
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/consumerportal"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/controller"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/guardrail"
@@ -98,5 +100,9 @@ func startControlPlane(t *testing.T, configure ...func(*controller.Reconciler)) 
 			Log:                   mgr.GetLogger().WithName("consumer-portal"),
 		}
 		require.NoError(t, portalController.SetupWithManager(mgr))
+		// Same as cmd/manager: Proxy → ConfigMap/Deployment/Service. Without
+		// this, ensureTenantPraxisProxy soft-fails (no Proxy kind / no core)
+		// and test-envtest stays green while never covering the embed path.
+		require.NoError(t, praxiscore.AddToManager(mgr, praxiscore.Options{}))
 	})
 }

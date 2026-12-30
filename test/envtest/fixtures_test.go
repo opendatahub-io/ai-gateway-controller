@@ -22,6 +22,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	praxisv1alpha1 "github.com/praxis-proxy/gateway-controller/api/praxis/v1alpha1"
+
 	aigatewayv1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/aigateway/v1alpha1"
 	inferencev1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/inference/v1alpha1"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/envelope"
@@ -107,6 +109,51 @@ func withGatewayRef(name string) externalModelOption {
 func awaitPraxisInstalled(t *testing.T, c client.Client, namespace string) {
 	t.Helper()
 	awaitPraxisInstalledWithin(t, c, namespace, eventuallyTimeout)
+}
+
+// awaitTenantPraxisProxyReady waits until the per-tenant Proxy exists and the
+// embedded praxis core has materialized its Deployment and Service (same name
+// as the Proxy) with a controller owner reference. Envtest ships no
+// kube-controller-manager, so switch-away assertions can only require the
+// Proxy itself to be deleted; owner refs are the proof children would GC.
+func awaitTenantPraxisProxyReady(t *testing.T, c client.Client, tenantID string) {
+	t.Helper()
+	name := tenant.PraxisProxyName(tenantID)
+	key := client.ObjectKey{Namespace: infraNamespace, Name: name}
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		var proxy praxisv1alpha1.Proxy
+		require.NoError(collect, c.Get(t.Context(), key, &proxy))
+		require.Equal(collect, tenant.ManagedByAIGatewayController, proxy.Labels[tenant.LabelManagedBy])
+		require.Equal(collect, tenantID, proxy.Labels[tenant.LabelTenantConfig],
+			"Proxy must be stamped with the MaasTenantConfig namespace")
+
+		var deployment appsv1.Deployment
+		require.NoError(collect, c.Get(t.Context(), key, &deployment))
+		requireOwnedByProxy(collect, &deployment, &proxy)
+
+		var service corev1.Service
+		require.NoError(collect, c.Get(t.Context(), key, &service))
+		requireOwnedByProxy(collect, &service, &proxy)
+	}, eventuallyTimeout, pollInterval, "tenant %s Proxy and praxis-core children", tenantID)
+}
+
+func awaitTenantPraxisProxyGone(t *testing.T, c client.Client, tenantID string) {
+	t.Helper()
+	key := client.ObjectKey{Namespace: infraNamespace, Name: tenant.PraxisProxyName(tenantID)}
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		err := c.Get(t.Context(), key, &praxisv1alpha1.Proxy{})
+		require.True(collect, apierrors.IsNotFound(err), "Proxy still present: %v", err)
+	}, eventuallyTimeout, pollInterval, "tenant %s Proxy must be deleted after switch-away", tenantID)
+}
+
+func requireOwnedByProxy(t assert.TestingT, obj metav1.Object, proxy *praxisv1alpha1.Proxy) {
+	for _, ref := range obj.GetOwnerReferences() {
+		if ref.UID == proxy.UID && ref.Controller != nil && *ref.Controller {
+			return
+		}
+	}
+	assert.Failf(t, "missing controller owner reference",
+		"%s/%s ownerRefs=%v, want controller UID %s", obj.GetNamespace(), obj.GetName(), obj.GetOwnerReferences(), proxy.UID)
 }
 
 // praxisInstalled reports whether the tenant's Praxis Deployment exists. It

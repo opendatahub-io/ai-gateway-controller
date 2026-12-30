@@ -30,6 +30,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	praxiscore "github.com/praxis-proxy/gateway-controller/pkg/controller/praxis"
+
 	aigatewayv1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/aigateway/v1alpha1"
 	inferencev1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/inference/v1alpha1"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/consumerportal"
@@ -127,6 +129,7 @@ func startEnvironment(t *testing.T, setupControllers func(ctrl.Manager)) client.
 		clientgoscheme.AddToScheme,
 		inferencev1alpha1.AddToScheme,
 		aigatewayv1alpha1.AddToScheme,
+		praxiscore.AddToScheme,
 		// So a scenario can remove and reinstall the provider CRD and watch
 		// the controller recover.
 		apiextensionsv1.AddToScheme,
@@ -134,7 +137,7 @@ func startEnvironment(t *testing.T, setupControllers func(ctrl.Manager)) client.
 	require.NoError(t, schemeBuilder.AddToScheme(scheme))
 	admin, err := client.New(config, client.Options{Scheme: scheme})
 	require.NoError(t, err)
-	for _, namespace := range []string{controllerNamespace, gatewayNamespace, maasNamespace} {
+	for _, namespace := range []string{controllerNamespace, gatewayNamespace, maasNamespace, infraNamespace} {
 		createNamespace(t, admin, namespace)
 	}
 	resources, err := render.Build(filepath.Join(repoRoot, "config/self/default"))

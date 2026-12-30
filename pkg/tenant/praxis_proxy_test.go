@@ -21,13 +21,37 @@ import (
 	"testing"
 
 	praxisv1alpha1 "github.com/praxis-proxy/gateway-controller/api/praxis/v1alpha1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
+
+// praxisProxyFakeClient emulates SSA Apply as Create-or-Update: the fake
+// client's tracker does not implement client.Apply.
+func praxisProxyFakeClient(scheme *runtime.Scheme, objs ...client.Object) client.Client {
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithInterceptorFuncs(interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if patch.Type() != types.ApplyPatchType {
+				return c.Patch(ctx, obj, patch, opts...)
+			}
+			existing := obj.DeepCopyObject().(client.Object)
+			if err := c.Get(ctx, client.ObjectKeyFromObject(obj), existing); err != nil {
+				if apierrors.IsNotFound(err) {
+					return c.Create(ctx, obj)
+				}
+				return err
+			}
+			obj.SetResourceVersion(existing.GetResourceVersion())
+			return c.Update(ctx, obj)
+		},
+	}).Build()
+}
 
 func TestPraxisProxyName(t *testing.T) {
 	if got := PraxisProxyName(""); got != "tenant-praxis" {
@@ -43,7 +67,7 @@ func TestEnsureAndDeleteTenantPraxisProxy(t *testing.T) {
 	if err := praxisv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	c := praxisProxyFakeClient(scheme)
 	r := &Reconciler{Client: c, APIReader: c}
 	mtc := NewMaasTenantConfig()
 	mtc.SetNamespace("tenant-ns")
@@ -59,6 +83,9 @@ func TestEnsureAndDeleteTenantPraxisProxy(t *testing.T) {
 	key := client.ObjectKey{Namespace: "test-infra-ns", Name: PraxisProxyName("redteam")}
 	if err := c.Get(context.Background(), key, &proxy); err != nil {
 		t.Fatalf("get after ensure: %v", err)
+	}
+	if proxy.Labels[LabelTenantConfig] != "tenant-ns" {
+		t.Fatalf("LabelTenantConfig = %q, want tenant-ns", proxy.Labels[LabelTenantConfig])
 	}
 	if proxy.Spec.Image != tenantPraxisImage {
 		t.Fatalf("image = %q, want %q", proxy.Spec.Image, tenantPraxisImage)
@@ -88,7 +115,7 @@ func TestEnsureTenantPraxisProxySkipsWithoutInfraNamespace(t *testing.T) {
 	if err := praxisv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	c := praxisProxyFakeClient(scheme)
 	r := &Reconciler{Client: c, APIReader: c}
 	mtc := NewMaasTenantConfig()
 	mtc.SetNamespace("tenant-ns")
@@ -117,8 +144,8 @@ func TestEnsureTenantPraxisProxyRefusesUnmanaged(t *testing.T) {
 			Labels:    map[string]string{LabelManagedBy: "someone-else"},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
-	r := &Reconciler{Client: c}
+	c := praxisProxyFakeClient(scheme, existing)
+	r := &Reconciler{Client: c, APIReader: c}
 	mtc := NewMaasTenantConfig()
 	mtc.SetNamespace("tenant-ns")
 	if err := unstructured.SetNestedField(mtc.Object, "test-infra-ns", "status", "infraNamespace"); err != nil {
@@ -126,5 +153,63 @@ func TestEnsureTenantPraxisProxyRefusesUnmanaged(t *testing.T) {
 	}
 	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam"); err == nil {
 		t.Fatal("expected refuse-to-adopt error")
+	}
+}
+
+func TestEnsureTenantPraxisProxyRefusesForeignTenantConfig(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := praxisv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	existing := &praxisv1alpha1.Proxy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      PraxisProxyName("redteam"),
+			Namespace: "test-infra-ns",
+			Labels: map[string]string{
+				LabelManagedBy:    ManagedByAIGatewayController,
+				LabelTenantConfig: "victim-ns",
+			},
+		},
+	}
+	c := praxisProxyFakeClient(scheme, existing)
+	r := &Reconciler{Client: c, APIReader: c}
+	mtc := NewMaasTenantConfig()
+	mtc.SetNamespace("attacker-ns")
+	if err := unstructured.SetNestedField(mtc.Object, "test-infra-ns", "status", "infraNamespace"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam"); err == nil {
+		t.Fatal("expected refuse-to-adopt for foreign tenant-config")
+	}
+}
+
+func TestDeleteTenantPraxisProxySkipsForeignTenantConfig(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := praxisv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	existing := &praxisv1alpha1.Proxy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      PraxisProxyName("redteam"),
+			Namespace: "test-infra-ns",
+			Labels: map[string]string{
+				LabelManagedBy:    ManagedByAIGatewayController,
+				LabelTenantConfig: "victim-ns",
+			},
+		},
+	}
+	c := praxisProxyFakeClient(scheme, existing)
+	r := &Reconciler{Client: c, APIReader: c}
+	mtc := NewMaasTenantConfig()
+	mtc.SetNamespace("attacker-ns")
+	if err := unstructured.SetNestedField(mtc.Object, "test-infra-ns", "status", "infraNamespace"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.deleteTenantPraxisProxy(context.Background(), "redteam", mtc); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	var proxy praxisv1alpha1.Proxy
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(existing), &proxy); err != nil {
+		t.Fatalf("victim proxy should remain: %v", err)
 	}
 }

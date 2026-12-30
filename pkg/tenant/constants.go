@@ -315,6 +315,14 @@ const (
 	// ManagedByAIGatewayController is the LabelManagedBy value on praxis resources.
 	ManagedByAIGatewayController = "ai-gateway-controller"
 
+	// LabelTenantConfig identifies which MaasTenantConfig owns a
+	// controller-managed resource. Its value is the MaasTenantConfig
+	// namespace (immutable object metadata), not IdentifierFor / tenant-name
+	// labels that a tenant can edit. Delete and adopt in shared namespaces
+	// (gateway, infrastructure, cluster-scoped) require this stamp so
+	// relabeling tenant-name cannot target another tenant's objects.
+	LabelTenantConfig = "ai-gateway-controller.opendatahub.io/tenant-config"
+
 	// LabelAttachmentTenant marks the HTTPRoutes an ExternalModel contributes
 	// to a tenant from another namespace. Its value is the tenant
 	// (MaasTenantConfig) namespace.

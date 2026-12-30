@@ -504,17 +504,23 @@ func (r *recorder) funcs() interceptor.Funcs {
 		// natively, so delegate to make the change observable on a
 		// follow-up Get. Praxis-extproc resource applies use client.Apply
 		// (SSA), which the fake client's tracker does not implement, so
-		// those are recorded and short-circuited instead.
+		// those are recorded and short-circuited instead. Per-tenant Proxy
+		// SSA is also short-circuited here but not counted: snapshot() is the
+		// extproc apply set, and Proxy ensure runs even when that apply is gated.
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-			if obj.GetObjectKind().GroupVersionKind().Kind == MaasTenantConfigGVK.Kind {
+			kind := obj.GetObjectKind().GroupVersionKind().Kind
+			if kind == MaasTenantConfigGVK.Kind {
 				r.mu.Lock()
 				r.mtcPatches++
 				r.mu.Unlock()
 				return c.Patch(ctx, obj, patch, opts...)
 			}
+			if kind == "Proxy" {
+				return nil
+			}
 			r.mu.Lock()
 			r.resourcePatchNames = append(r.resourcePatchNames, obj.GetName())
-			r.resourcePatchKinds = append(r.resourcePatchKinds, obj.GetObjectKind().GroupVersionKind().Kind)
+			r.resourcePatchKinds = append(r.resourcePatchKinds, kind)
 			r.mu.Unlock()
 			return nil
 		},
