@@ -1985,21 +1985,28 @@ def shared_envoyfilter():
         "-n", "maas-system", "get", "envoyfilter", "payload-processing", "-o", "json").stdout)
 
 
-def shared_ipp_response_body_mode(envoy_filter=None):
+RESPONSE_OFF = ("SKIP", "NONE", "SKIP")
+RESPONSE_BUFFERED = ("SEND", "BUFFERED", "SKIP")
+RESPONSE_STREAMED = ("SEND", "STREAMED", "SKIP")
+
+
+def shared_ipp_response_modes(envoy_filter=None):
+    """Response header, body and trailer modes of the shared ipp filter."""
     document = envoy_filter if envoy_filter is not None else shared_envoyfilter()
     for patch in document.get("spec", {}).get("configPatches", []):
         value = ((patch or {}).get("patch") or {}).get("value") or {}
         if value.get("name") == SHARED_IPP_FILTER_NAME:
-            return ((value.get("typed_config") or {}).get("processing_mode") or {}).get(
-                "response_body_mode")
+            mode = (value.get("typed_config") or {}).get("processing_mode") or {}
+            return (mode.get("response_header_mode"), mode.get("response_body_mode"),
+                    mode.get("response_trailer_mode"))
     return None
 
 
-def wait_shared_ipp_response_body_mode(want, *, timeout=45):
+def wait_shared_ipp_response_modes(want, *, timeout=45):
     deadline = time.monotonic() + timeout
     last = None
     while time.monotonic() < deadline:
-        last = shared_ipp_response_body_mode()
+        last = shared_ipp_response_modes()
         if last == want:
             return last
         time.sleep(1)
@@ -2030,13 +2037,16 @@ def set_response_body_mode_annotation(value):
 
 
 def qualify_shared_extproc_response_body_mode_overrides():
-    """Prove annotation-only response-mode flips reconcile, and NONE+apiTranslation is constrained."""
+    """Prove annotation-only response-mode flips reconcile, and NONE+apiTranslation is buffered.
+
+    Every step changes the rendered modes, so a flip that does not reconcile shows.
+    """
     try:
         baseline_filter = shared_envoyfilter()
-        baseline_mode = shared_ipp_response_body_mode(baseline_filter)
-        record("shared_ipp_response_body_mode_default_streamed_with_api_translation",
-               baseline_mode == "STREAMED",
-               {"mode": baseline_mode,
+        baseline_modes = shared_ipp_response_modes(baseline_filter)
+        record("shared_ipp_response_modes_default_buffered_with_api_translation",
+               baseline_modes == RESPONSE_BUFFERED,
+               {"modes": baseline_modes,
                 "envoyfilter_generation": baseline_filter.get("metadata", {}).get("generation")})
 
         before_mtc = json.loads(kubectl(
@@ -2044,18 +2054,18 @@ def qualify_shared_extproc_response_body_mode_overrides():
         before_mtc_gen = before_mtc.get("metadata", {}).get("generation")
         before_ef_gen = baseline_filter.get("metadata", {}).get("generation")
         started = time.monotonic()
-        set_response_body_mode_annotation("BUFFERED")
+        set_response_body_mode_annotation("STREAMED")
         after_mtc = json.loads(kubectl(
             "-n", NAMESPACE, "get", "maastenantconfig", "default-tenant", "-o", "json").stdout)
         after_mtc_gen = after_mtc.get("metadata", {}).get("generation")
-        buffered_mode = wait_shared_ipp_response_body_mode("BUFFERED")
+        streamed_modes = wait_shared_ipp_response_modes(RESPONSE_STREAMED)
         after_ef = shared_envoyfilter()
-        record("shared_ipp_response_body_mode_annotation_only_buffered_reconciles",
-               after_mtc_gen == before_mtc_gen and buffered_mode == "BUFFERED",
+        record("shared_ipp_response_modes_annotation_only_streamed_reconciles",
+               after_mtc_gen == before_mtc_gen and streamed_modes == RESPONSE_STREAMED,
                {"mtc_generation_before": before_mtc_gen,
                 "mtc_generation_after": after_mtc_gen,
                 "generation_unchanged": after_mtc_gen == before_mtc_gen,
-                "mode": buffered_mode,
+                "modes": streamed_modes,
                 "elapsed_s": round(time.monotonic() - started, 1),
                 "envoyfilter_generation_before": before_ef_gen,
                 "envoyfilter_generation_after": after_ef.get("metadata", {}).get("generation"),
@@ -2064,35 +2074,41 @@ def qualify_shared_extproc_response_body_mode_overrides():
 
         started = time.monotonic()
         set_response_body_mode_annotation("NONE")
-        # apiTranslation is enabled in this phase: NONE must fall back to STREAMED.
-        constrained_mode = wait_shared_ipp_response_body_mode("STREAMED")
+        # apiTranslation is enabled in this phase: NONE must be buffered.
+        constrained_modes = wait_shared_ipp_response_modes(RESPONSE_BUFFERED)
         none_mtc = json.loads(kubectl(
             "-n", NAMESPACE, "get", "maastenantconfig", "default-tenant", "-o", "json").stdout)
-        record("shared_ipp_response_body_mode_none_rejected_with_api_translation",
-               constrained_mode == "STREAMED",
+        record("shared_ipp_response_modes_none_buffered_with_api_translation",
+               constrained_modes == RESPONSE_BUFFERED,
                {"requested": "NONE",
-                "effective": constrained_mode,
+                "effective": constrained_modes,
                 "annotation": none_mtc.get("metadata", {}).get("annotations", {}).get(
                     RESPONSE_BODY_MODE_ANNOTATION),
                 "elapsed_s": round(time.monotonic() - started, 1)})
 
         started = time.monotonic()
+        set_response_body_mode_annotation("STREAMED")
+        restreamed_modes = wait_shared_ipp_response_modes(RESPONSE_STREAMED)
+        record("shared_ipp_response_modes_annotation_streamed_again",
+               restreamed_modes == RESPONSE_STREAMED,
+               {"modes": restreamed_modes, "elapsed_s": round(time.monotonic() - started, 1)})
+
+        started = time.monotonic()
         set_response_body_mode_annotation(None)
-        # STREAMED alone is insufficient: apiTranslation already forces STREAMED
-        # under NONE, so prove the annotation itself was removed.
         cleared_annotation = response_body_mode_annotation_value()
-        cleared_mode = wait_shared_ipp_response_body_mode("STREAMED")
-        record("shared_ipp_response_body_mode_annotation_cleared_to_streamed",
-               cleared_annotation is None and cleared_mode == "STREAMED",
-               {"mode": cleared_mode,
+        cleared_modes = wait_shared_ipp_response_modes(RESPONSE_BUFFERED)
+        record("shared_ipp_response_modes_annotation_cleared_to_buffered",
+               cleared_annotation is None and cleared_modes == RESPONSE_BUFFERED,
+               {"modes": cleared_modes,
                 "annotation": cleared_annotation,
                 "annotation_removed": cleared_annotation is None,
                 "elapsed_s": round(time.monotonic() - started, 1)})
         save_json(EVIDENCE / "shared-ipp-response-body-mode-overrides.json", {
-            "baseline": baseline_mode,
-            "buffered": buffered_mode,
-            "none_with_api_translation": constrained_mode,
-            "cleared": cleared_mode,
+            "baseline": baseline_modes,
+            "streamed": streamed_modes,
+            "none_with_api_translation": constrained_modes,
+            "streamed_again": restreamed_modes,
+            "cleared": cleared_modes,
             "cleared_annotation": cleared_annotation,
         })
     finally:
@@ -2101,11 +2117,11 @@ def qualify_shared_extproc_response_body_mode_overrides():
         except Exception as exc:
             CLEANUP_FAILURES.append(
                 f"clear {RESPONSE_BODY_MODE_ANNOTATION}: {redact_text(str(exc))}")
-        restored = wait_shared_ipp_response_body_mode("STREAMED", timeout=45)
-        if restored != "STREAMED":
+        restored = wait_shared_ipp_response_modes(RESPONSE_BUFFERED)
+        if restored != RESPONSE_BUFFERED:
             CLEANUP_FAILURES.append(
-                "shared ipp response_body_mode cleanup timed out: "
-                f"want STREAMED, got {restored!r}")
+                "shared ipp response modes cleanup timed out: "
+                f"want {RESPONSE_BUFFERED}, got {restored!r}")
 
 
 def capture_shared_runtime(label):
@@ -6616,6 +6632,10 @@ def main():
     record("feature_off_config", all(name not in extproc_off for name in (
         "anthropic_messages_request", "anthropic_messages_to_chat_completions", "path_rewrite")),
         {"translator_filters_absent": True, "ready_shared_pods": [p["name"] for p in pods_off if p["ready"]]})
+    # Without translation nothing in the shared chain needs the response body.
+    off_modes = wait_shared_ipp_response_modes(RESPONSE_OFF)
+    record("shared_ipp_response_off_without_api_translation", off_modes == RESPONSE_OFF,
+           {"modes": off_modes})
     capture_envoy("feature-off")
     shared_route_trace_gateway_pod = install_runtime_route_trace()
     wait_for_auth_policy_diagnostic_release()
@@ -7018,6 +7038,14 @@ def main():
            {"downstream_type": translated.get("type"), "content": translated.get("content"),
             "stop_reason": translated.get("stop_reason")})
 
+    # Progressive delivery needs a streamed ipp response. With translation on
+    # the default buffers it, because a streamed ipp next to the EPP truncates
+    # responses on Envoy 1.36, so the two progressive checks pin STREAMED.
+    set_response_body_mode_annotation("STREAMED")
+    progressive_modes = wait_shared_ipp_response_modes(RESPONSE_STREAMED)
+    record("shared_ipp_response_streamed_for_progressive_checks", progressive_modes == RESPONSE_STREAMED,
+           {"modes": progressive_modes})
+
     stream_marker = "phase1-feature-on-stream-marker"
     anthropic_stream = {"model": "demo", "max_tokens": 32, "stream": True,
                         "messages": [{"role": "user", "content": stream_marker}]}
@@ -7044,10 +7072,6 @@ def main():
             "total_response_ms": round(stream_total_ms, 1),
             "progressive_delivery_gap_ms": round(stream_total_ms - stream_first_ms, 1)})
 
-    # Annotation-only response_body_mode flips must reconcile (predicate), and
-    # NONE must stay rejected while apiTranslation is enabled.
-    qualify_shared_extproc_response_body_mode_overrides()
-
     openai_body = {"model": "demo", "messages": [{"role": "user", "content": "openai-route-regression"}], "stream": True}
     rc, openai_status, openai_raw, openai_first_ms, openai_total_ms, openai_content_type = progressive_stream_request(
         "unrelated-openai-stream", f"http://127.0.0.1:{GATEWAY_PORT}/v1/chat/completions", openai_body,
@@ -7073,6 +7097,39 @@ def main():
             "first_event_latency_ms": round(openai_first_ms, 1),
             "total_response_ms": round(openai_total_ms, 1),
             "progressive_delivery_gap_ms": round(openai_total_ms - openai_first_ms, 1)})
+
+    set_response_body_mode_annotation(None)
+    buffered_modes = wait_shared_ipp_response_modes(RESPONSE_BUFFERED)
+    record("shared_ipp_response_buffered_by_default_with_api_translation", buffered_modes == RESPONSE_BUFFERED,
+           {"modes": buffered_modes})
+    buffered_marker = "phase1-feature-on-buffered-stream-marker"
+    buffered_stream = {"model": "demo", "max_tokens": 32, "stream": True,
+                       "messages": [{"role": "user", "content": buffered_marker}]}
+    rc, buffered_status, buffered_raw, buffered_first_ms, buffered_total_ms, buffered_content_type = (
+        progressive_stream_request(
+            "feature-on-buffered-stream", f"http://127.0.0.1:{GATEWAY_PORT}/v1/messages", buffered_stream,
+            extra_headers=["x-api-key: client-marker"],
+        ))
+    buffered_observed = wait_observation(
+        lambda o: buffered_marker in o.get("message_text", []), "feature-on buffered SSE request")
+    buffered_events = sse_events(buffered_raw)
+    buffered_names = [e["event"] for e in buffered_events if e["event"]]
+    buffered_text = [e.get("data", {}).get("delta", {}).get("text") for e in buffered_events
+                     if isinstance(e.get("data"), dict)]
+    # BUFFERED holds the stream until it ends, so only completeness is checked.
+    record("feature_on_sse_translation_buffered_default", rc == 0 and buffered_status == "200"
+           and buffered_observed.get("path") == "/v1/chat/completions"
+           and "message_start" in buffered_names and "message_stop" in buffered_names
+           and "translated stream reply" in buffered_text
+           and buffered_content_type.startswith("text/event-stream"),
+           {"http_status": buffered_status, "upstream_path": buffered_observed.get("path"),
+            "event_names": buffered_names, "content_type": buffered_content_type,
+            "first_event_latency_ms": round(buffered_first_ms, 1),
+            "total_response_ms": round(buffered_total_ms, 1)})
+
+    # Annotation-only response-mode flips must reconcile (predicate), and NONE
+    # must stay buffered while apiTranslation is enabled.
+    qualify_shared_extproc_response_body_mode_overrides()
 
     if args.scope != "shared":
         prepare_extproc_body_limit_metrics()

@@ -502,7 +502,7 @@ func TestConfigureSharedExtProcDoesNotRewriteExternalModelResources(t *testing.T
 			"data":     map[string]any{"extproc.yaml": "external-model-chain"},
 		}},
 	}
-	if err := configureSharedExtProc(resources, tenantID, gatewayNamespace, true, DefaultExtProcMaxBodyBytes, DefaultExtProcResponseBodyMode); err != nil {
+	if err := configureSharedExtProc(resources, tenantID, gatewayNamespace, true, DefaultExtProcMaxBodyBytes, ExtProcResponseBodyModeBuffered); err != nil {
 		t.Fatal(err)
 	}
 	data, _, err := unstructured.NestedStringMap(resources[0].Object, "data")
@@ -524,10 +524,10 @@ func TestConfigureSharedExtProcDoesNotRewriteExternalModelResources(t *testing.T
 	if externalData["extproc.yaml"] != "external-model-chain" {
 		t.Fatalf("shared config changed ExternalModel ExtProc: %#v", externalData)
 	}
-	assertSharedResponseMode(t, resources[2], "STREAMED", true)
+	assertSharedResponseMode(t, resources[2], ExtProcResponseBodyModeBuffered, true)
 }
 
-func TestConfigureSharedExtProcKeepsDefaultResponseModeWhenTranslationIsOff(t *testing.T) {
+func TestConfigureSharedExtProcDropsRouteCacheActionWhenTranslationIsOff(t *testing.T) {
 	tenantID := "redteam"
 	gatewayNamespace := "openshift-ingress"
 	resources := []unstructured.Unstructured{
@@ -546,10 +546,10 @@ func TestConfigureSharedExtProcKeepsDefaultResponseModeWhenTranslationIsOff(t *t
 		}},
 		sharedEnvoyFilterFixture(tenantID, gatewayNamespace),
 	}
-	if err := configureSharedExtProc(resources, tenantID, gatewayNamespace, false, DefaultExtProcMaxBodyBytes, DefaultExtProcResponseBodyMode); err != nil {
+	if err := configureSharedExtProc(resources, tenantID, gatewayNamespace, false, DefaultExtProcMaxBodyBytes, ExtProcResponseBodyModeNone); err != nil {
 		t.Fatal(err)
 	}
-	assertSharedResponseMode(t, resources[2], "STREAMED", false)
+	assertSharedResponseMode(t, resources[2], ExtProcResponseBodyModeNone, false)
 }
 
 func TestTranslationSettingsToggleWithoutStaleRenderedState(t *testing.T) {
@@ -587,13 +587,14 @@ func TestTranslationSettingsToggleWithoutStaleRenderedState(t *testing.T) {
 	}
 	candidates := []envelope.Candidate{{Cluster: "provider-openai"}}
 	for _, enabled := range []bool{false, true, false} {
-		if err := configureSharedExtProc(resources, tenantID, gatewayNamespace, enabled, DefaultExtProcMaxBodyBytes, DefaultExtProcResponseBodyMode); err != nil {
+		mode, _ := constrainExtProcResponseBodyMode("", extProcResponseNeeds{apiTranslation: enabled})
+		if err := configureSharedExtProc(resources, tenantID, gatewayNamespace, enabled, DefaultExtProcMaxBodyBytes, mode); err != nil {
 			t.Fatalf("configure shared ExtProc with translation=%t: %v", enabled, err)
 		}
 		if err := configureExternalModelExtProc(resources, tenantID, "tenant-a", candidates, enabled, DefaultExtProcMaxBodyBytes); err != nil {
 			t.Fatalf("configure ExternalModel ExtProc with translation=%t: %v", enabled, err)
 		}
-		assertSharedResponseMode(t, resources[2], "STREAMED", enabled)
+		assertSharedResponseMode(t, resources[2], mode, enabled)
 		sharedData, _, err := unstructured.NestedStringMap(resources[0].Object, "data")
 		if err != nil {
 			t.Fatal(err)
@@ -682,16 +683,22 @@ func assertExternalModelEarlyBodyDelivery(t *testing.T, filter unstructured.Unst
 func sharedEnvoyFilterFixture(tenantID, namespace string) unstructured.Unstructured {
 	patches := make([]any, 0, 8)
 	for range 4 {
+		// Response modes differ from every rendered value, so a field the
+		// render misses shows up in assertSharedResponseMode.
 		for _, filter := range []struct {
-			name string
-			mode string
+			name  string
+			modes map[string]any
 		}{
-			{name: "envoy.filters.http.ext_proc.ipp", mode: "BUFFERED"},
-			{name: "envoy.filters.http.ext_proc.ipp-pre", mode: "NONE"},
+			{name: "envoy.filters.http.ext_proc.ipp", modes: map[string]any{
+				"request_header_mode": "SEND", "request_body_mode": "BUFFERED",
+				"response_header_mode": "DEFAULT", "response_body_mode": "BUFFERED_PARTIAL", "response_trailer_mode": "SEND",
+			}},
+			{name: "envoy.filters.http.ext_proc.ipp-pre", modes: map[string]any{
+				"request_header_mode": "SEND", "request_body_mode": "BUFFERED",
+				"response_header_mode": "SKIP", "response_body_mode": "NONE",
+			}},
 		} {
-			typedConfig := map[string]any{
-				"processing_mode": map[string]any{"response_body_mode": filter.mode},
-			}
+			typedConfig := map[string]any{"processing_mode": filter.modes}
 			if filter.name == "envoy.filters.http.ext_proc.ipp" {
 				typedConfig["route_cache_action"] = "RETAIN"
 			}
@@ -711,8 +718,15 @@ func sharedEnvoyFilterFixture(tenantID, namespace string) unstructured.Unstructu
 	}}
 }
 
+// assertSharedResponseMode checks the response modes rendered for body mode
+// want on every ipp patch, and that ipp-pre and the request modes keep their
+// fixture values.
 func assertSharedResponseMode(t *testing.T, filter unstructured.Unstructured, want string, wantRouteCacheRetain bool) {
 	t.Helper()
+	wantHeader := "SEND"
+	if want == "NONE" {
+		wantHeader = "SKIP"
+	}
 	patches, found, err := unstructured.NestedSlice(filter.Object, "spec", "configPatches")
 	if err != nil || !found {
 		t.Fatalf("shared EnvoyFilter configPatches: found=%t err=%v", found, err)
@@ -730,8 +744,13 @@ func assertSharedResponseMode(t *testing.T, filter unstructured.Unstructured, wa
 		}
 		switch name {
 		case "envoy.filters.http.ext_proc.ipp":
-			if mode != want {
-				t.Errorf("shared ipp response_body_mode = %q, want %q", mode, want)
+			processingMode, _, _ := unstructured.NestedStringMap(patch, "patch", "value", "typed_config", "processing_mode")
+			if processingMode["response_header_mode"] != wantHeader || mode != want || processingMode["response_trailer_mode"] != "SKIP" {
+				t.Errorf("shared ipp response modes = %q/%q/%q, want %s/%s/SKIP",
+					processingMode["response_header_mode"], mode, processingMode["response_trailer_mode"], wantHeader, want)
+			}
+			if processingMode["request_header_mode"] != "SEND" || processingMode["request_body_mode"] != "BUFFERED" {
+				t.Errorf("shared ipp request modes changed: %v", processingMode)
 			}
 			routeCacheAction, found, err := unstructured.NestedString(patch, "patch", "value", "typed_config", "route_cache_action")
 			if err != nil || found != wantRouteCacheRetain || (found && routeCacheAction != "RETAIN") {
@@ -739,8 +758,9 @@ func assertSharedResponseMode(t *testing.T, filter unstructured.Unstructured, wa
 			}
 			ipp++
 		case "envoy.filters.http.ext_proc.ipp-pre":
-			if mode != "NONE" {
-				t.Errorf("shared ipp-pre response_body_mode = %q, want NONE", mode)
+			header, _, _ := unstructured.NestedString(patch, "patch", "value", "typed_config", "processing_mode", "response_header_mode")
+			if mode != "NONE" || header != "SKIP" {
+				t.Errorf("shared ipp-pre response modes = %q/%q, want SKIP/NONE", header, mode)
 			}
 			if action, found, err := unstructured.NestedString(patch, "patch", "value", "typed_config", "route_cache_action"); err != nil || found {
 				t.Errorf("shared ipp-pre route_cache_action = %q found=%t err=%v, want unset", action, found, err)
