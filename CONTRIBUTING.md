@@ -68,7 +68,10 @@ this file only covers process (PR/CI conventions), not design decisions.
    Split into a stack of smaller PRs,
    or apply the `skip/pr-conventions` label if a maintainer approves an
    exception.
-5. **Keep changes focused** and make sure CI passes (see below) before
+5. **Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md)** to describe
+   the change and its test results. See the [examples](.github/PR_DESCRIPTION_EXAMPLES.md)
+   for a bug fix and a behavior change.
+6. **Keep changes focused** and make sure CI passes (see below) before
    requesting review.
 
 ## CI and checks
