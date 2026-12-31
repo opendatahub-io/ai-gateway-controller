@@ -394,14 +394,14 @@ func setContainerResources(r *unstructured.Unstructured, containerName string, r
 
 // cleanupOrphanedIPPHPAs deletes HPAs that are no longer desired because
 // autoscaling was disabled. SSA never removes absent resources.
-func (r *Reconciler) cleanupOrphanedIPPHPAs(ctx context.Context, tenantID, gatewayNamespace string, scaling ippScaling) error {
+func (r *Reconciler) cleanupOrphanedIPPHPAs(ctx context.Context, tenantID, gatewayNamespace, tenantConfigNS string, scaling ippScaling) error {
 	if !scaling.processing.autoscaling {
-		if err := r.deleteResourceIfOwned(ctx, gvkHPA, PayloadProcessingHPAName(tenantID), gatewayNamespace); err != nil {
+		if err := r.deleteResourceIfOwned(ctx, gvkHPA, PayloadProcessingHPAName(tenantID), gatewayNamespace, tenantConfigNS); err != nil {
 			return fmt.Errorf("cleanup payload-processing HPA: %w", err)
 		}
 	}
 	if !scaling.preProcessing.autoscaling {
-		if err := r.deleteResourceIfOwned(ctx, gvkHPA, PayloadPreProcessingHPAName(tenantID), gatewayNamespace); err != nil {
+		if err := r.deleteResourceIfOwned(ctx, gvkHPA, PayloadPreProcessingHPAName(tenantID), gatewayNamespace, tenantConfigNS); err != nil {
 			return fmt.Errorf("cleanup payload-pre-processing HPA: %w", err)
 		}
 	}

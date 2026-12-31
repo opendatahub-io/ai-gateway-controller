@@ -15,6 +15,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/opendatahub-io/ai-gateway-controller/pkg/render"
 )
 
 func TestWaitForForeignOwnershipUsesLiveReads(t *testing.T) {
@@ -31,7 +33,7 @@ func TestWaitForForeignOwnershipUsesLiveReads(t *testing.T) {
 	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(foreign).Build()
 
 	r := &Reconciler{Client: cacheClient, APIReader: liveClient}
-	err := r.waitForForeignOwnership(context.Background(), []unstructured.Unstructured{*desired}, "")
+	err := r.waitForForeignOwnership(context.Background(), []unstructured.Unstructured{*desired}, "", "tenant-ns")
 	if err == nil {
 		t.Fatal("expected foreign ownership error from live client")
 	}
@@ -127,7 +129,7 @@ func TestWaitForForeignOwnershipTakesOverOnlyMaaSControllersEnvoyFilter(t *testi
 			}).Build()
 			r := &Reconciler{Client: fake.NewClientBuilder().WithScheme(mtcSchemeForTests()).Build(), APIReader: liveClient}
 
-			err := r.waitForForeignOwnership(context.Background(), []unstructured.Unstructured{*desired}, tt.takenOver)
+			err := r.waitForForeignOwnership(context.Background(), []unstructured.Unstructured{*desired}, tt.takenOver, "tenant-ns")
 
 			switch {
 			case tt.wantErr == "" && err != nil:
@@ -190,7 +192,7 @@ func TestWaitForForeignOwnershipIgnoresNoMatch(t *testing.T) {
 	}).Build()
 
 	r := &Reconciler{Client: liveClient, APIReader: liveClient}
-	if err := r.waitForForeignOwnership(context.Background(), []unstructured.Unstructured{*monitor}, ""); err != nil {
+	if err := r.waitForForeignOwnership(context.Background(), []unstructured.Unstructured{*monitor}, "", "tenant-ns"); err != nil {
 		t.Fatalf("waitForForeignOwnership: %v", err)
 	}
 }
@@ -332,6 +334,64 @@ func TestOmitUnmanagedReleasedPluginConfigMapPropagatesGetError(t *testing.T) {
 	}
 }
 
+func TestWaitForForeignOwnershipRefusesForeignTenantConfig(t *testing.T) {
+	scheme := mtcSchemeForTests()
+	desired := &unstructured.Unstructured{}
+	desired.SetGroupVersionKind(gvkDeployment)
+	desired.SetName("payload-processing-redteam")
+	desired.SetNamespace("gateway-system")
+	desired.SetLabels(map[string]string{
+		managedByLabel:    render.FieldOwner,
+		LabelTenantConfig: "attacker-ns",
+	})
+
+	live := desired.DeepCopy()
+	live.SetUID("victim-uid")
+	live.SetLabels(map[string]string{
+		managedByLabel:    render.FieldOwner,
+		LabelTenantConfig: "victim-ns",
+	})
+	r := &Reconciler{
+		Client:    fake.NewClientBuilder().WithScheme(scheme).Build(),
+		APIReader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(live).Build(),
+	}
+	err := r.waitForForeignOwnership(context.Background(), []unstructured.Unstructured{*desired}, "", "attacker-ns")
+	if err == nil {
+		t.Fatal("expected foreign tenant-config error")
+	}
+	if !strings.Contains(err.Error(), "tenant-config") {
+		t.Fatalf("error = %v, want tenant-config fence", err)
+	}
+}
+
+func TestDeleteResourceIfOwnedSkipsForeignTenantConfig(t *testing.T) {
+	scheme := mtcSchemeForTests()
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(gvkDeployment)
+	live.SetName("payload-processing-redteam")
+	live.SetNamespace("gateway-system")
+	live.SetUID("victim-uid")
+	live.SetLabels(map[string]string{
+		LabelManagedBy:    ManagedByAIGatewayController,
+		LabelTenantConfig: "victim-ns",
+	})
+	deleted := false
+	cacheClient := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Delete: func(_ context.Context, _ client.WithWatch, _ client.Object, _ ...client.DeleteOption) error {
+			deleted = true
+			return nil
+		},
+	}).Build()
+	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(live).Build()
+	r := &Reconciler{Client: cacheClient, APIReader: liveClient}
+	if err := r.deleteResourceIfOwned(context.Background(), gvkDeployment, live.GetName(), live.GetNamespace(), "attacker-ns"); err != nil {
+		t.Fatalf("deleteResourceIfOwned: %v", err)
+	}
+	if deleted {
+		t.Fatal("expected no delete when LabelTenantConfig belongs to another tenant")
+	}
+}
+
 func TestDeleteResourceIfOwnedIgnoresNoMatch(t *testing.T) {
 	scheme := mtcSchemeForTests()
 	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
@@ -344,7 +404,7 @@ func TestDeleteResourceIfOwnedIgnoresNoMatch(t *testing.T) {
 	}).Build()
 
 	r := &Reconciler{Client: liveClient, APIReader: liveClient}
-	if err := r.deleteResourceIfOwned(context.Background(), gvkServiceMonitor, "payload-processing-metrics-tenant", "gateway-system"); err != nil {
+	if err := r.deleteResourceIfOwned(context.Background(), gvkServiceMonitor, "payload-processing-metrics-tenant", "gateway-system", "tenant-ns"); err != nil {
 		t.Fatalf("deleteResourceIfOwned: %v", err)
 	}
 }
@@ -372,7 +432,7 @@ func TestDeleteResourceIfOwnedUsesUIDPrecondition(t *testing.T) {
 	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(live).Build()
 
 	r := &Reconciler{Client: cacheClient, APIReader: liveClient}
-	if err := r.deleteResourceIfOwned(context.Background(), gvkDeployment, live.GetName(), live.GetNamespace()); err != nil {
+	if err := r.deleteResourceIfOwned(context.Background(), gvkDeployment, live.GetName(), live.GetNamespace(), "tenant-ns"); err != nil {
 		t.Fatalf("deleteResourceIfOwned: %v", err)
 	}
 	if preconditions == nil || preconditions.UID == nil || *preconditions.UID != live.GetUID() {
