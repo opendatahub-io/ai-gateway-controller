@@ -64,9 +64,6 @@ func hasSSAFieldManager(obj *unstructured.Unstructured, manager string) bool {
 // unmanaged leftover (e.g. a plugins ConfigMap stamped managed=false by
 // maas-controller) — so the peer controller can recreate the shared names in
 // its own schema.
-//
-// Callers must also pass the deleting MaasTenantConfig namespace to
-// deleteResourceIfOwned so LabelTenantConfig can fence cross-tenant deletes.
 func shouldDeletePraxisResource(obj *unstructured.Unstructured) bool {
 	if ownedByMaaSController(obj) {
 		return false

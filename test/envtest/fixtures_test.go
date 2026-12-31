@@ -119,7 +119,7 @@ func awaitPraxisInstalled(t *testing.T, c client.Client, namespace string) {
 func awaitTenantPraxisProxyReady(t *testing.T, c client.Client, tenantID string) {
 	t.Helper()
 	name := tenant.PraxisProxyName(tenantID)
-	key := client.ObjectKey{Namespace: infraNamespace, Name: name}
+	key := client.ObjectKey{Namespace: gatewayNamespace, Name: name}
 	require.EventuallyWithT(t, func(collect *assert.CollectT) {
 		var proxy praxisv1alpha1.Proxy
 		require.NoError(collect, c.Get(t.Context(), key, &proxy))
@@ -139,7 +139,7 @@ func awaitTenantPraxisProxyReady(t *testing.T, c client.Client, tenantID string)
 
 func awaitTenantPraxisProxyGone(t *testing.T, c client.Client, tenantID string) {
 	t.Helper()
-	key := client.ObjectKey{Namespace: infraNamespace, Name: tenant.PraxisProxyName(tenantID)}
+	key := client.ObjectKey{Namespace: gatewayNamespace, Name: tenant.PraxisProxyName(tenantID)}
 	require.EventuallyWithT(t, func(collect *assert.CollectT) {
 		err := c.Get(t.Context(), key, &praxisv1alpha1.Proxy{})
 		require.True(collect, apierrors.IsNotFound(err), "Proxy still present: %v", err)

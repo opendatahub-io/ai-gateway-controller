@@ -55,10 +55,10 @@ import (
 // Reconciler primarily watches MaasTenantConfig CRs (owned by
 // maas-controller) — mirroring maas-controller's own TenantReconciler — and,
 // for every tenant that UsesPraxis (default when AnnotationPayloadProcessingType
-// is absent or "praxis"), creates a per-tenant praxis.io Proxy in
-// status.infraNamespace (static_response until model/route wiring lands), then renders and
-// SSA-applies a per-tenant copy of the vendored praxis-extproc manifests into
-// that tenant's Gateway namespace.
+// is absent or "praxis"), optionally creates a per-tenant praxis.io Proxy in
+// the Gateway namespace when EnablePraxisProxy is set (static_response until
+// model/route wiring lands), then renders and SSA-applies a per-tenant copy of
+// the vendored praxis-extproc manifests into that same Gateway namespace.
 // Tenants annotated with PayloadProcessingBackendIPP are ignored:
 // maas-controller's own TenantReconciler owns their legacy IPP deployment.
 //
@@ -99,6 +99,11 @@ type Reconciler struct {
 	// target namespace disallows this controller from creating policies. It is
 	// false by default and must be set explicitly by the installer.
 	SkipNetworkPolicy bool
+	// EnablePraxisProxy turns on per-tenant praxis.io Proxy ensure/delete in
+	// the Gateway namespace (status.gatewayRef.namespace). It mirrors
+	// --enable-praxis-proxy (default false): with the flag off this reconciler
+	// never creates or deletes Proxies.
+	EnablePraxisProxy bool
 	// MaaSAPIRouteNameBase is the base name used to disable ext_proc on
 	// maas-api's own HTTPRoute rules; suffixed per tenant like every other
 	// resource this package renames.
@@ -672,7 +677,7 @@ func (r *Reconciler) preparePraxisOwnerForApply(
 		log.Error(err, "live owning-AITenant check failed before tenant praxis Proxy; continuing with praxis-extproc path")
 	} else if !ok {
 		log.Info("owning AITenant is gone, terminating, or no longer matches the resolved identity; skipping tenant praxis Proxy")
-	} else if err := r.ensureTenantPraxisProxy(ctx, log, mtc, IdentifierFor(mtc)); err != nil {
+	} else if err := r.ensureTenantPraxisProxy(ctx, log, mtc, IdentifierFor(mtc), gatewayNamespace); err != nil {
 		log.Error(err, "tenant praxis Proxy ensure failed; continuing with praxis-extproc path")
 	}
 
@@ -773,6 +778,14 @@ func (r *Reconciler) reconcilePraxis(ctx context.Context, log logr.Logger, mtc *
 	if err := configureIPPScaling(log, &resources, namingID, gatewayNamespace, scaling); err != nil {
 		return ctrl.Result{}, fmt.Errorf("configure IPP scaling: %w", err)
 	}
+	for i := range resources {
+		labels := resources[i].GetLabels()
+		if labels == nil {
+			labels = make(map[string]string)
+		}
+		labels[managedByLabel] = render.FieldOwner
+		resources[i].SetLabels(labels)
+	}
 	callouts, err := acceptedNemoCallouts(ctx, r.Client, tenantNamespace, apiTranslation)
 	if errors.Is(err, errStaleBinding) {
 		log.Info("guardrail status is behind its spec; keeping the checks already published", "error", err)
@@ -807,10 +820,6 @@ func (r *Reconciler) reconcilePraxis(ctx context.Context, log logr.Logger, mtc *
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("compile NeMo callouts: %w", err)
 	}
-	// Stamp after every render mutation (including NeMo RBAC appends) so
-	// delete/adopt can fence on the MaasTenantConfig namespace rather than
-	// IdentifierFor alone.
-	stampTenantOwnership(resources, tenantNamespace)
 	// Drop optional kinds whose CRD is absent, and released plugins ConfigMaps
 	// annotated opendatahub.io/managed=false (unless force migration must
 	// overwrite an IPP leftover), before ownership / apply.
@@ -820,8 +829,7 @@ func (r *Reconciler) reconcilePraxis(ctx context.Context, log logr.Logger, mtc *
 	}
 	plan.separateStandbyClusters(resources, mtc, tenantID, gatewayNamespace)
 	resources, envoyFilters, takenOver := plan.holdBackEnvoyFilters(resources, tenantID)
-	stampTenantOwnership(envoyFilters, tenantNamespace)
-	if err := r.waitForForeignOwnership(ctx, slices.Concat(resources, envoyFilters), takenOver, tenantNamespace); err != nil {
+	if err := r.waitForForeignOwnership(ctx, slices.Concat(resources, envoyFilters), takenOver); err != nil {
 		log.Info("praxis-extproc resources are still owned by another controller; waiting for handoff", "error", err)
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	}
@@ -854,7 +862,7 @@ func (r *Reconciler) reconcilePraxis(ctx context.Context, log logr.Logger, mtc *
 	if done, result, err := r.advanceHandover(ctx, log, mtc, plan, gatewayNamespace, envoyFilters); !done {
 		return result, err
 	}
-	if err := r.cleanupOrphanedIPPHPAs(ctx, namingID, gatewayNamespace, tenantNamespace, scaling); err != nil {
+	if err := r.cleanupOrphanedIPPHPAs(ctx, namingID, gatewayNamespace, scaling); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := r.pruneNemoCallerRBACAfterApply(ctx, mtc, tenantNamespace, resources); err != nil {
@@ -869,10 +877,10 @@ func (r *Reconciler) reconcilePraxis(ctx context.Context, log logr.Logger, mtc *
 	}
 	// Drop leftover reader bindings from older installs. ExtProc must not hold
 	// API grants; both the main and post-split binding names may still exist.
-	if err := r.deleteResourceIfOwned(ctx, gvkClusterRoleBinding, PayloadProcessingReaderClusterRoleBindingNameForTenant(tenantID), "", tenantNamespace); err != nil {
+	if err := r.deleteResourceIfOwned(ctx, gvkClusterRoleBinding, PayloadProcessingReaderClusterRoleBindingNameForTenant(tenantID), ""); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.deleteResourceIfOwned(ctx, gvkClusterRoleBinding, PayloadProcessingReaderClusterRoleBindingPostNameForTenant(tenantID), "", tenantNamespace); err != nil {
+	if err := r.deleteResourceIfOwned(ctx, gvkClusterRoleBinding, PayloadProcessingReaderClusterRoleBindingPostNameForTenant(tenantID), ""); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -1138,7 +1146,7 @@ func (r *Reconciler) deleteStandalonePraxis(ctx context.Context, tenantID, tenan
 		{gvkService, ResourceName(praxisServiceName, tenantID)},
 		{gvkDeployment, ResourceName(praxisDeploymentName, tenantID)},
 	} {
-		if err := r.deleteResourceIfOwned(ctx, t.gvk, t.name, tenantNamespace, tenantNamespace); err != nil {
+		if err := r.deleteResourceIfOwned(ctx, t.gvk, t.name, tenantNamespace); err != nil {
 			return err
 		}
 	}
@@ -1208,7 +1216,7 @@ func (r *Reconciler) cleanupExternalModelResources(ctx context.Context, tenantID
 		if len(attachments.Items) > 0 && target.gvk == gvkEnvoyFilter && target.name == PayloadProcessingExternalModelEnvoyFilterName(tenantID) {
 			continue
 		}
-		if err := r.deleteResourceIfOwned(ctx, target.gvk, target.name, target.namespace, tenantNamespace); err != nil {
+		if err := r.deleteResourceIfOwned(ctx, target.gvk, target.name, target.namespace); err != nil {
 			return err
 		}
 	}
@@ -1499,7 +1507,7 @@ const managedByLabel = "app.kubernetes.io/managed-by"
 // manages. takenOver names the one EnvoyFilter a handover replaces in place,
 // and only while it is maas-controller's: render.Apply forces ownership, so
 // any other owner of that name is refused like the rest. Empty exempts nothing.
-func (r *Reconciler) waitForForeignOwnership(ctx context.Context, resources []unstructured.Unstructured, takenOver, tenantConfigNS string) error {
+func (r *Reconciler) waitForForeignOwnership(ctx context.Context, resources []unstructured.Unstructured, takenOver string) error {
 	for i := range resources {
 		desired := &resources[i]
 		current := &unstructured.Unstructured{}
@@ -1515,10 +1523,6 @@ func (r *Reconciler) waitForForeignOwnership(ctx context.Context, resources []un
 		if isReleasedPluginConfigMap(desired) && isManagedFalse(current) {
 			continue
 		}
-		if !sharedAcrossTenants(desired) && foreignTenantConfig(current, tenantConfigNS) {
-			return fmt.Errorf("%s %s/%s belongs to tenant-config %q",
-				desired.GetKind(), desired.GetNamespace(), desired.GetName(), current.GetLabels()[LabelTenantConfig])
-		}
 		owner := current.GetLabels()[managedByLabel]
 		if owner == render.FieldOwner {
 			continue
@@ -1532,43 +1536,6 @@ func (r *Reconciler) waitForForeignOwnership(ctx context.Context, resources []un
 		return fmt.Errorf("%s %s/%s is managed by %q", desired.GetKind(), desired.GetNamespace(), desired.GetName(), owner)
 	}
 	return nil
-}
-
-// stampTenantOwnership marks every rendered object with managed-by and, for
-// per-tenant objects, the owning MaasTenantConfig namespace so shared-namespace
-// cleanup cannot follow a spoofed IdentifierFor alone. Cluster-scoped objects
-// Rename leaves unsuffixed (shared ClusterRoles / metrics-reader binding) omit
-// LabelTenantConfig so a second tenant can still adopt them.
-func stampTenantOwnership(resources []unstructured.Unstructured, tenantConfigNS string) {
-	for i := range resources {
-		labels := resources[i].GetLabels()
-		if labels == nil {
-			labels = make(map[string]string)
-		}
-		labels[managedByLabel] = render.FieldOwner
-		if sharedAcrossTenants(&resources[i]) {
-			delete(labels, LabelTenantConfig)
-		} else {
-			labels[LabelTenantConfig] = tenantConfigNS
-		}
-		resources[i].SetLabels(labels)
-	}
-}
-
-// sharedAcrossTenants reports objects that every praxis tenant applies under
-// the same name (Rename leaves them unsuffixed). See renameOne's fall-through.
-func sharedAcrossTenants(obj *unstructured.Unstructured) bool {
-	if obj == nil || obj.GetNamespace() != "" {
-		return false
-	}
-	switch obj.GetKind() {
-	case "ClusterRole":
-		return true
-	case "ClusterRoleBinding":
-		return obj.GetName() == PayloadProcessingMetricsReaderName
-	default:
-		return false
-	}
 }
 
 func isReleasedPluginConfigMap(obj client.Object) bool {
@@ -1641,9 +1608,19 @@ func (r *Reconciler) omitUnmanagedReleasedPluginConfigMaps(
 // never stopped serving it. Otherwise this tenant never used praxis and there
 // is nothing to do.
 func (r *Reconciler) reconcileNotPraxis(ctx context.Context, log logr.Logger, mtc *unstructured.Unstructured, tenantID string) (ctrl.Result, error) {
+	aitenant, err := r.resolveOwnedAITenant(ctx, mtc)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	var gatewayNamespace string
+	if aitenant != nil {
+		_, gatewayNamespace, _ = GatewayRef(aitenant)
+	}
+
 	// Proxy and ext-proc cleanups are independent: a Proxy delete error must
 	// not skip ext-proc teardown (or the reverse). Join unfinished work below.
-	proxyErr := r.deleteTenantPraxisProxy(ctx, tenantID, mtc)
+	// Proxy lives in the Gateway namespace, so cleanup waits on gatewayRef.
+	proxyErr := r.deleteTenantPraxisProxy(ctx, tenantID, gatewayNamespace, mtc)
 	if proxyErr != nil {
 		proxyErr = fmt.Errorf("cleanup tenant praxis Proxy: %w", proxyErr)
 		log.Error(proxyErr, "tenant praxis Proxy cleanup failed after switching away from praxis; will retry")
@@ -1657,10 +1634,6 @@ func (r *Reconciler) reconcileNotPraxis(ctx context.Context, log logr.Logger, mt
 		return ctrl.Result{}, nil
 	}
 
-	aitenant, err := r.resolveOwnedAITenant(ctx, mtc)
-	if err != nil {
-		return ctrl.Result{}, errors.Join(proxyErr, err)
-	}
 	if aitenant == nil {
 		log.Info("waiting for owning AITenant before praxis-extproc cleanup after switch-away")
 		if proxyErr != nil {
@@ -1668,8 +1641,7 @@ func (r *Reconciler) reconcileNotPraxis(ctx context.Context, log logr.Logger, mt
 		}
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	}
-	_, gatewayNamespace, gwReady := GatewayRef(aitenant)
-	if !gwReady {
+	if gatewayNamespace == "" {
 		log.Info("waiting for status.gatewayRef before praxis-extproc cleanup after switch-away")
 		if proxyErr != nil {
 			return ctrl.Result{}, proxyErr
@@ -1719,55 +1691,52 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, log logr.Logger, mtc *
 		return ctrl.Result{}, nil
 	}
 
-	// Bound fallible Proxy/ext-proc cleanup: persistent Proxy errors must not
-	// skip DeletionTimeout (and thus stick the finalizer forever).
+	// Bound fallible Proxy/ext-proc cleanup: persistent errors (or a missing
+	// gatewayRef) must not stick the finalizer past DeletionTimeout.
 	if r.DeletionTimeout > 0 && time.Since(mtc.GetDeletionTimestamp().Time) >= r.DeletionTimeout {
 		log.Error(nil, "praxis-extproc cleanup exceeded deletion timeout; force-removing finalizer without confirming cleanup succeeded",
 			"tenantID", tenantID, "timeout", r.DeletionTimeout)
-		if err := r.deleteTenantPraxisProxy(ctx, tenantID, mtc); err != nil {
-			log.Error(err, "best-effort tenant praxis Proxy cleanup after deletion timeout")
+		if aitenant, err := r.resolveOwnedAITenant(ctx, mtc); err != nil {
+			log.Error(err, "best-effort owning AITenant resolve after deletion timeout")
+		} else if aitenant != nil {
+			if _, gatewayNamespace, ok := GatewayRef(aitenant); ok {
+				if err := r.deleteTenantPraxisProxy(ctx, tenantID, gatewayNamespace, mtc); err != nil {
+					log.Error(err, "best-effort tenant praxis Proxy cleanup after deletion timeout")
+				}
+			}
 		}
 		return ctrl.Result{}, r.removeFinalizer(ctx, mtc)
-	}
-
-	proxyErr := r.deleteTenantPraxisProxy(ctx, tenantID, mtc)
-	if proxyErr != nil {
-		proxyErr = fmt.Errorf("cleanup tenant praxis Proxy: %w", proxyErr)
-		log.Error(proxyErr, "tenant praxis Proxy cleanup failed for deleted tenant; will retry")
 	}
 
 	if _, _, ok := OwningAITenantRef(mtc); !ok {
 		// The finalizer was added by an older controller version before the
 		// owning-AITenant guard existed, or the annotations were removed. No
-		// owner means no praxis-extproc resources were applied for this
-		// tenant, so there is nothing to clean up; remove the finalizer
+		// owner means no praxis-extproc / Proxy resources were applied for
+		// this tenant, so there is nothing to clean up; remove the finalizer
 		// instead of blocking deletion until DeletionTimeout.
 		log.Info("MaasTenantConfig has no owning AITenant; removing the praxis cleanup finalizer without cleanup")
-		if proxyErr != nil {
-			return ctrl.Result{}, proxyErr
-		}
 		return ctrl.Result{}, r.removeFinalizer(ctx, mtc)
 	}
 
 	aitenant, err := r.resolveOwnedAITenant(ctx, mtc)
 	if err != nil {
-		return ctrl.Result{}, errors.Join(proxyErr, err)
+		return ctrl.Result{}, err
 	}
 	if aitenant == nil {
 		log.Info("MaasTenantConfig deleting but owning AITenant is not resolvable yet; will retry cleanup")
-		if proxyErr != nil {
-			return ctrl.Result{}, proxyErr
-		}
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	}
 
 	_, gatewayNamespace, gwReady := GatewayRef(aitenant)
 	if !gwReady {
 		log.Info("MaasTenantConfig deleting but status.gatewayRef is not populated; will retry cleanup")
-		if proxyErr != nil {
-			return ctrl.Result{}, proxyErr
-		}
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
+	}
+
+	proxyErr := r.deleteTenantPraxisProxy(ctx, tenantID, gatewayNamespace, mtc)
+	if proxyErr != nil {
+		proxyErr = fmt.Errorf("cleanup tenant praxis Proxy: %w", proxyErr)
+		log.Error(proxyErr, "tenant praxis Proxy cleanup failed for deleted tenant; will retry")
 	}
 
 	var cleanupErr error
@@ -1826,7 +1795,7 @@ func (r *Reconciler) removeFinalizer(ctx context.Context, mtc *unstructured.Unst
 // once no other consumer (legacy IPP) still references it.
 func (r *Reconciler) cleanup(ctx context.Context, tenantID, gatewayNamespace, tenantNamespace string) error {
 	for _, t := range cleanupTargets(tenantID, gatewayNamespace, tenantNamespace) {
-		if err := r.deleteResourceIfOwned(ctx, t.gvk, t.name, t.namespace, tenantNamespace); err != nil {
+		if err := r.deleteResourceIfOwned(ctx, t.gvk, t.name, t.namespace); err != nil {
 			return err
 		}
 	}
@@ -1918,7 +1887,7 @@ func (r *Reconciler) cleanupAttachmentState(ctx context.Context, tenantNamespace
 	return nil
 }
 
-func (r *Reconciler) deleteResourceIfOwned(ctx context.Context, gvk schema.GroupVersionKind, name, namespace, tenantConfigNS string) error {
+func (r *Reconciler) deleteResourceIfOwned(ctx context.Context, gvk schema.GroupVersionKind, name, namespace string) error {
 	obj := &unstructured.Unstructured{}
 	obj.SetGroupVersionKind(gvk)
 	obj.SetName(name)
@@ -1930,7 +1899,7 @@ func (r *Reconciler) deleteResourceIfOwned(ctx context.Context, gvk schema.Group
 		}
 		return fmt.Errorf("get %s %s/%s: %w", gvk.Kind, namespace, name, err)
 	}
-	if !shouldDeletePraxisResource(obj) || !ownedByTenantConfig(obj, tenantConfigNS) {
+	if !shouldDeletePraxisResource(obj) {
 		return nil
 	}
 	if err := client.IgnoreNotFound(r.deleteWithUIDPrecondition(ctx, obj)); err != nil {

@@ -318,9 +318,8 @@ const (
 	// LabelTenantConfig identifies which MaasTenantConfig owns a
 	// controller-managed resource. Its value is the MaasTenantConfig
 	// namespace (immutable object metadata), not IdentifierFor / tenant-name
-	// labels that a tenant can edit. Delete and adopt in shared namespaces
-	// (gateway, infrastructure, cluster-scoped) require this stamp so
-	// relabeling tenant-name cannot target another tenant's objects.
+	// labels that a tenant can edit. Currently stamped on the per-tenant
+	// praxis.io Proxy (shared Gateway namespace); adopt and delete fence on it.
 	LabelTenantConfig = "ai-gateway-controller.opendatahub.io/tenant-config"
 
 	// LabelAttachmentTenant marks the HTTPRoutes an ExternalModel contributes

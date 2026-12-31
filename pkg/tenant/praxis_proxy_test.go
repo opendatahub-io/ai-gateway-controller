@@ -22,8 +22,8 @@ import (
 
 	praxisv1alpha1 "github.com/praxis-proxy/gateway-controller/api/praxis/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,6 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
+
+const testGatewayNamespace = "gateway-system"
 
 // praxisProxyFakeClient emulates SSA Apply as Create-or-Update: the fake
 // client's tracker does not implement client.Apply.
@@ -68,19 +70,16 @@ func TestEnsureAndDeleteTenantPraxisProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := praxisProxyFakeClient(scheme)
-	r := &Reconciler{Client: c, APIReader: c}
+	r := &Reconciler{Client: c, APIReader: c, EnablePraxisProxy: true}
 	mtc := NewMaasTenantConfig()
 	mtc.SetNamespace("tenant-ns")
 	mtc.SetName(MaasTenantConfigInstanceName)
-	if err := unstructured.SetNestedField(mtc.Object, "test-infra-ns", "status", "infraNamespace"); err != nil {
-		t.Fatal(err)
-	}
 
-	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam"); err != nil {
+	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam", testGatewayNamespace); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
 	var proxy praxisv1alpha1.Proxy
-	key := client.ObjectKey{Namespace: "test-infra-ns", Name: PraxisProxyName("redteam")}
+	key := client.ObjectKey{Namespace: testGatewayNamespace, Name: PraxisProxyName("redteam")}
 	if err := c.Get(context.Background(), key, &proxy); err != nil {
 		t.Fatalf("get after ensure: %v", err)
 	}
@@ -100,7 +99,7 @@ func TestEnsureAndDeleteTenantPraxisProxy(t *testing.T) {
 		t.Fatalf("inline filter = %#v, want static_response", f.InlineFilter)
 	}
 
-	if err := r.deleteTenantPraxisProxy(context.Background(), "redteam", mtc); err != nil {
+	if err := r.deleteTenantPraxisProxy(context.Background(), "redteam", testGatewayNamespace, mtc); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	if err := c.Get(context.Background(), key, &proxy); err == nil {
@@ -110,25 +109,25 @@ func TestEnsureAndDeleteTenantPraxisProxy(t *testing.T) {
 	}
 }
 
-func TestEnsureTenantPraxisProxySkipsWithoutInfraNamespace(t *testing.T) {
+func TestEnsureTenantPraxisProxySkipsWithoutGatewayNamespace(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := praxisv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	c := praxisProxyFakeClient(scheme)
-	r := &Reconciler{Client: c, APIReader: c}
+	r := &Reconciler{Client: c, APIReader: c, EnablePraxisProxy: true}
 	mtc := NewMaasTenantConfig()
 	mtc.SetNamespace("tenant-ns")
 
-	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam"); err != nil {
-		t.Fatalf("ensure without infra: %v", err)
+	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam", ""); err != nil {
+		t.Fatalf("ensure without gateway namespace: %v", err)
 	}
 	var list praxisv1alpha1.ProxyList
 	if err := c.List(context.Background(), &list); err != nil {
 		t.Fatal(err)
 	}
 	if len(list.Items) != 0 {
-		t.Fatalf("expected no Proxy without infraNamespace, got %d", len(list.Items))
+		t.Fatalf("expected no Proxy without gateway namespace, got %d", len(list.Items))
 	}
 }
 
@@ -140,18 +139,15 @@ func TestEnsureTenantPraxisProxyRefusesUnmanaged(t *testing.T) {
 	existing := &praxisv1alpha1.Proxy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      PraxisProxyName("redteam"),
-			Namespace: "test-infra-ns",
+			Namespace: testGatewayNamespace,
 			Labels:    map[string]string{LabelManagedBy: "someone-else"},
 		},
 	}
 	c := praxisProxyFakeClient(scheme, existing)
-	r := &Reconciler{Client: c, APIReader: c}
+	r := &Reconciler{Client: c, APIReader: c, EnablePraxisProxy: true}
 	mtc := NewMaasTenantConfig()
 	mtc.SetNamespace("tenant-ns")
-	if err := unstructured.SetNestedField(mtc.Object, "test-infra-ns", "status", "infraNamespace"); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam"); err == nil {
+	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam", testGatewayNamespace); err == nil {
 		t.Fatal("expected refuse-to-adopt error")
 	}
 }
@@ -164,7 +160,7 @@ func TestEnsureTenantPraxisProxyRefusesForeignTenantConfig(t *testing.T) {
 	existing := &praxisv1alpha1.Proxy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      PraxisProxyName("redteam"),
-			Namespace: "test-infra-ns",
+			Namespace: testGatewayNamespace,
 			Labels: map[string]string{
 				LabelManagedBy:    ManagedByAIGatewayController,
 				LabelTenantConfig: "victim-ns",
@@ -172,14 +168,32 @@ func TestEnsureTenantPraxisProxyRefusesForeignTenantConfig(t *testing.T) {
 		},
 	}
 	c := praxisProxyFakeClient(scheme, existing)
-	r := &Reconciler{Client: c, APIReader: c}
+	r := &Reconciler{Client: c, APIReader: c, EnablePraxisProxy: true}
 	mtc := NewMaasTenantConfig()
 	mtc.SetNamespace("attacker-ns")
-	if err := unstructured.SetNestedField(mtc.Object, "test-infra-ns", "status", "infraNamespace"); err != nil {
+	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam", testGatewayNamespace); err == nil {
+		t.Fatal("expected refuse-to-adopt for foreign tenant-config")
+	}
+}
+
+func TestEnsureTenantPraxisProxyNoopWhenDisabled(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := praxisv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam"); err == nil {
-		t.Fatal("expected refuse-to-adopt for foreign tenant-config")
+	c := praxisProxyFakeClient(scheme)
+	r := &Reconciler{Client: c, APIReader: c}
+	mtc := NewMaasTenantConfig()
+	mtc.SetNamespace("tenant-ns")
+	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam", testGatewayNamespace); err != nil {
+		t.Fatalf("ensure with flag off: %v", err)
+	}
+	var list praxisv1alpha1.ProxyList
+	if err := c.List(context.Background(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 0 {
+		t.Fatalf("expected no Proxy when EnablePraxisProxy is false, got %d", len(list.Items))
 	}
 }
 
@@ -191,7 +205,7 @@ func TestDeleteTenantPraxisProxySkipsForeignTenantConfig(t *testing.T) {
 	existing := &praxisv1alpha1.Proxy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      PraxisProxyName("redteam"),
-			Namespace: "test-infra-ns",
+			Namespace: testGatewayNamespace,
 			Labels: map[string]string{
 				LabelManagedBy:    ManagedByAIGatewayController,
 				LabelTenantConfig: "victim-ns",
@@ -199,17 +213,35 @@ func TestDeleteTenantPraxisProxySkipsForeignTenantConfig(t *testing.T) {
 		},
 	}
 	c := praxisProxyFakeClient(scheme, existing)
-	r := &Reconciler{Client: c, APIReader: c}
+	r := &Reconciler{Client: c, APIReader: c, EnablePraxisProxy: true}
 	mtc := NewMaasTenantConfig()
 	mtc.SetNamespace("attacker-ns")
-	if err := unstructured.SetNestedField(mtc.Object, "test-infra-ns", "status", "infraNamespace"); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.deleteTenantPraxisProxy(context.Background(), "redteam", mtc); err != nil {
+	if err := r.deleteTenantPraxisProxy(context.Background(), "redteam", testGatewayNamespace, mtc); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	var proxy praxisv1alpha1.Proxy
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(existing), &proxy); err != nil {
 		t.Fatalf("victim proxy should remain: %v", err)
+	}
+}
+
+func TestDeleteTenantPraxisProxyIgnoresNoMatch(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := praxisv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+			return &apimeta.NoKindMatchError{
+				GroupKind:        praxisv1alpha1.GroupVersion.WithKind("Proxy").GroupKind(),
+				SearchedVersions: []string{praxisv1alpha1.GroupVersion.Version},
+			}
+		},
+	}).Build()
+	r := &Reconciler{Client: c, APIReader: c, EnablePraxisProxy: true}
+	mtc := NewMaasTenantConfig()
+	mtc.SetNamespace("tenant-ns")
+	if err := r.deleteTenantPraxisProxy(context.Background(), "redteam", testGatewayNamespace, mtc); err != nil {
+		t.Fatalf("delete with Proxy CRD absent: %v", err)
 	}
 }

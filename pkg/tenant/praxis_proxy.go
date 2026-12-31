@@ -23,6 +23,7 @@ import (
 	"github.com/go-logr/logr"
 	praxisv1alpha1 "github.com/praxis-proxy/gateway-controller/api/praxis/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -52,31 +53,33 @@ func PraxisProxyName(tenantID string) string {
 }
 
 // ensureTenantPraxisProxy creates or updates the per-tenant praxis.io Proxy
-// in MaasTenantConfig.status.infraNamespace. Spec is currently a
-// static_response until model/route wiring lands; the embedded praxis core
-// reconcilers still materialize Deployment/Service from it. Skips (nil error)
-// when infraNamespace is unset so bring-up can publish it first. Does not wait
-// on Gateway/AITenant readiness beyond a resolvable owning AITenant (caller
+// in the tenant Gateway namespace (AITenant status.gatewayRef.namespace).
+// Spec is currently a static_response until model/route wiring lands; the
+// embedded praxis core reconcilers still materialize Deployment/Service from
+// it. Skips (nil error) when gatewayNamespace is empty. Does not wait on
+// Gateway/AITenant readiness beyond a resolvable owning AITenant (caller
 // gates that).
-func (r *Reconciler) ensureTenantPraxisProxy(ctx context.Context, log logr.Logger, mtc *unstructured.Unstructured, tenantID string) error {
-	ns, _, _ := unstructured.NestedString(mtc.Object, "status", "infraNamespace")
-	if ns == "" {
-		log.Info("MaasTenantConfig status.infraNamespace is not set; skipping tenant praxis Proxy until it is published")
+func (r *Reconciler) ensureTenantPraxisProxy(ctx context.Context, log logr.Logger, mtc *unstructured.Unstructured, tenantID, gatewayNamespace string) error {
+	if !r.EnablePraxisProxy {
+		return nil
+	}
+	if gatewayNamespace == "" {
+		log.Info("gateway namespace is not set; skipping tenant praxis Proxy")
 		return nil
 	}
 	name := PraxisProxyName(tenantID)
 
 	tenantConfigNS := mtc.GetNamespace()
 	existing := &praxisv1alpha1.Proxy{}
-	key := types.NamespacedName{Name: name, Namespace: ns}
+	key := types.NamespacedName{Name: name, Namespace: gatewayNamespace}
 	switch err := r.Client.Get(ctx, key, existing); {
 	case err == nil && !isManagedTenantPraxisProxy(existing):
-		return fmt.Errorf("proxy %s/%s exists but is not managed by %s; refusing to adopt", ns, name, ManagedByAIGatewayController)
+		return fmt.Errorf("proxy %s/%s exists but is not managed by %s; refusing to adopt", gatewayNamespace, name, ManagedByAIGatewayController)
 	case err == nil && foreignTenantConfig(existing, tenantConfigNS):
 		return fmt.Errorf("proxy %s/%s belongs to tenant-config %q; refusing to adopt for %q",
-			ns, name, existing.Labels[LabelTenantConfig], tenantConfigNS)
+			gatewayNamespace, name, existing.Labels[LabelTenantConfig], tenantConfigNS)
 	case err != nil && !apierrors.IsNotFound(err):
-		return fmt.Errorf("get proxy %s/%s: %w", ns, name, err)
+		return fmt.Errorf("get proxy %s/%s: %w", gatewayNamespace, name, err)
 	}
 
 	replicas := int32(1)
@@ -89,7 +92,7 @@ func (r *Reconciler) ensureTenantPraxisProxy(ctx context.Context, log logr.Logge
 		},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
-			Namespace: ns,
+			Namespace: gatewayNamespace,
 			Labels: map[string]string{
 				LabelManagedBy:               ManagedByAIGatewayController,
 				LabelTenantConfig:            tenantConfigNS,
@@ -102,28 +105,24 @@ func (r *Reconciler) ensureTenantPraxisProxy(ctx context.Context, log logr.Logge
 	}
 	//nolint:staticcheck // no generated ApplyConfiguration for praxis.io Proxy; same as render.Apply.
 	if err := r.Client.Patch(ctx, proxy, client.Apply, client.FieldOwner(render.FieldOwner), client.ForceOwnership); err != nil {
-		return fmt.Errorf("apply proxy %s/%s: %w", ns, name, err)
+		return fmt.Errorf("apply proxy %s/%s: %w", gatewayNamespace, name, err)
 	}
 	log.V(1).Info("ensured tenant praxis Proxy", "proxy", key.String())
 	return nil
 }
 
 // deleteTenantPraxisProxy removes the controller-managed per-tenant Proxy
-// from the infrastructure namespace, if present. Praxis core then
-// garbage-collects the owned Deployment/Service.
-func (r *Reconciler) deleteTenantPraxisProxy(ctx context.Context, tenantID string, mtc *unstructured.Unstructured) error {
-	if mtc == nil {
-		return nil
-	}
-	infraNS, _, _ := unstructured.NestedString(mtc.Object, "status", "infraNamespace")
-	if infraNS == "" {
+// from the Gateway namespace, if present. Praxis core then garbage-collects
+// the owned Deployment/Service.
+func (r *Reconciler) deleteTenantPraxisProxy(ctx context.Context, tenantID, gatewayNamespace string, mtc *unstructured.Unstructured) error {
+	if !r.EnablePraxisProxy || mtc == nil || gatewayNamespace == "" {
 		return nil
 	}
 	name := PraxisProxyName(tenantID)
 	proxy := &praxisv1alpha1.Proxy{}
-	key := types.NamespacedName{Name: name, Namespace: infraNS}
+	key := types.NamespacedName{Name: name, Namespace: gatewayNamespace}
 	if err := r.APIReader.Get(ctx, key, proxy); err != nil {
-		if apierrors.IsNotFound(err) {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 			return nil
 		}
 		return fmt.Errorf("get proxy %s for delete: %w", key, err)

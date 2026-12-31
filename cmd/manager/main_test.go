@@ -152,7 +152,7 @@ func TestManagerReadsConfigMapsFromTheAPIServer(t *testing.T) {
 		_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"overlay","namespace":"tenant"}}`)
 	}))
 	t.Cleanup(server.Close)
-	options := managerOptions()
+	options := managerOptions(false)
 	options.Client.Cache.Reader = unusableCache{}
 	mapper := meta.NewDefaultRESTMapper(nil)
 	mapper.Add(corev1.SchemeGroupVersion.WithKind("ConfigMap"), meta.RESTScopeNamespace)
@@ -209,12 +209,11 @@ func TestBuildMetricsServerOptionsInsecure(t *testing.T) {
 	}
 }
 
-// TestManagerCacheByObjectScopesDeploymentsToManagedBy verifies that the
-// Deployment informer covers portal and praxis children without caching every
-// Deployment in the cluster, while Pods stay scoped to the auth proxy and
-// managed fields stay stripped.
+// TestManagerCacheByObjectScopesDeploymentsToManagedBy verifies that with
+// --enable-praxis-proxy the Deployment informer covers portal and praxis
+// children, while Pods stay scoped to the auth proxy.
 func TestManagerCacheByObjectScopesDeploymentsToManagedBy(t *testing.T) {
-	byObject := managerCacheByObject()
+	byObject := managerCacheByObject(true)
 	proxyLabels := labels.Set{"app.kubernetes.io/name": consumerportal.AuthProxyName}
 	otherLabels := labels.Set{"app.kubernetes.io/name": "something-else"}
 	portalDeploy := labels.Set{tenant.LabelManagedBy: tenant.ManagedByAIGatewayController}
@@ -256,4 +255,23 @@ func TestManagerCacheByObjectScopesDeploymentsToManagedBy(t *testing.T) {
 			t.Errorf("missing ByObject entry for %s", kind)
 		}
 	}
+}
+
+func TestManagerCacheByObjectWithoutPraxisProxyKeepsPortalOnly(t *testing.T) {
+	byObject := managerCacheByObject(false)
+	if _, ok := byObject[&corev1.Secret{}]; ok {
+		t.Fatal("Secret ByObject must be absent when --enable-praxis-proxy is off")
+	}
+	portalName := labels.Set{"app.kubernetes.io/name": consumerportal.AuthProxyName}
+	praxisManaged := labels.Set{tenant.LabelManagedBy: "gateway-controller"}
+	for object, config := range byObject {
+		if _, ok := object.(*appsv1.Deployment); !ok {
+			continue
+		}
+		if config.Label == nil || !config.Label.Matches(portalName) || config.Label.Matches(praxisManaged) {
+			t.Fatalf("Deployment selector %v, want portal name only when --enable-praxis-proxy is off", config.Label)
+		}
+		return
+	}
+	t.Fatal("missing Deployment ByObject")
 }

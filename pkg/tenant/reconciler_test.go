@@ -615,7 +615,7 @@ func TestReconcileAddsFinalizerAndRequeuesWhenGatewayRefMissing(t *testing.T) {
 	rec := &recorder{}
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant).WithInterceptorFuncs(rec.funcs()).Build()
 
-	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Hour}
+	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Hour, EnablePraxisProxy: true}
 	res, err := r.Reconcile(context.Background(), mtcRequest("ai-tenant-redteam"))
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -631,7 +631,7 @@ func TestReconcileAddsFinalizerAndRequeuesWhenGatewayRefMissing(t *testing.T) {
 		t.Fatalf("mtcPatches = %d, want 1 (adding the cleanup finalizer)", mtcPatches)
 	}
 	var proxy praxisv1alpha1.Proxy
-	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "test-infra-ns", Name: PraxisProxyName("redteam")}, &proxy); err == nil {
+	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "tenant-ns", Name: PraxisProxyName("redteam")}, &proxy); err == nil {
 		t.Fatal("expected no tenant praxis Proxy before gatewayRef / IPP handoff")
 	} else if client.IgnoreNotFound(err) != nil {
 		t.Fatalf("get proxy: %v", err)
@@ -662,7 +662,7 @@ func TestReconcileSkipsTenantPraxisProxyWhenAITenantTerminating(t *testing.T) {
 	rec := &recorder{}
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, newGateway("my-gateway", "tenant-ns")).WithInterceptorFuncs(rec.funcs()).Build()
 
-	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Hour}
+	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Hour, EnablePraxisProxy: true}
 	res, err := r.Reconcile(context.Background(), mtcRequest("tenant-ns"))
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -671,7 +671,7 @@ func TestReconcileSkipsTenantPraxisProxyWhenAITenantTerminating(t *testing.T) {
 		t.Fatalf("RequeueAfter = %v, want %v", res.RequeueAfter, constants.NotReadyRequeueInterval)
 	}
 	var proxy praxisv1alpha1.Proxy
-	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "test-infra-ns", Name: PraxisProxyName("redteam")}, &proxy); err == nil {
+	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "tenant-ns", Name: PraxisProxyName("redteam")}, &proxy); err == nil {
 		t.Fatal("expected no tenant praxis Proxy while owning AITenant is terminating")
 	} else if client.IgnoreNotFound(err) != nil {
 		t.Fatalf("get proxy: %v", err)
@@ -693,14 +693,14 @@ func TestReconcileContinuesExtProcWhenUnmanagedProxyExists(t *testing.T) {
 	unmanaged := &praxisv1alpha1.Proxy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      PraxisProxyName("redteam"),
-			Namespace: "test-infra-ns",
+			Namespace: "tenant-ns",
 			Labels:    map[string]string{LabelManagedBy: "someone-else"},
 		},
 	}
 	rec := &recorder{}
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, unmanaged, newGateway("my-gateway", "tenant-ns")).WithInterceptorFuncs(rec.funcs()).Build()
 
-	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Hour}
+	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Hour, EnablePraxisProxy: true}
 	res, err := r.Reconcile(context.Background(), mtcRequest("tenant-ns"))
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -1146,7 +1146,7 @@ func TestReconcileWaitsForBlockedMigrationMarker(t *testing.T) {
 	rec := &recorder{}
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, newGateway("my-gateway", "tenant-ns")).WithInterceptorFuncs(rec.funcs()).Build()
 
-	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Minute}
+	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Minute, EnablePraxisProxy: true}
 	res, err := r.Reconcile(context.Background(), mtcRequest("tenant-ns"))
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -1161,7 +1161,7 @@ func TestReconcileWaitsForBlockedMigrationMarker(t *testing.T) {
 		t.Fatalf("expected no praxis apply while the migration status is blocked, got %v", names)
 	}
 	var proxy praxisv1alpha1.Proxy
-	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "test-infra-ns", Name: PraxisProxyName("redteam")}, &proxy); err == nil {
+	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "tenant-ns", Name: PraxisProxyName("redteam")}, &proxy); err == nil {
 		t.Fatal("expected no tenant praxis Proxy during handoff wait")
 	} else if client.IgnoreNotFound(err) != nil {
 		t.Fatalf("get proxy: %v", err)
@@ -2103,7 +2103,7 @@ func TestReconcileSwitchAwayRunsExtProcCleanupWhenProxyDeleteFails(t *testing.T)
 	proxy := &praxisv1alpha1.Proxy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      PraxisProxyName("redteam"),
-			Namespace: "test-infra-ns",
+			Namespace: "tenant-ns",
 			UID:       "proxy-uid",
 			Labels:    map[string]string{LabelManagedBy: ManagedByAIGatewayController},
 		},
@@ -2123,7 +2123,7 @@ func TestReconcileSwitchAwayRunsExtProcCleanupWhenProxyDeleteFails(t *testing.T)
 	objs := append([]client.Object{mtc, aitenant, proxy}, seed...)
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithInterceptorFuncs(funcs).Build()
 
-	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Minute}
+	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Minute, EnablePraxisProxy: true}
 	_, err := r.Reconcile(context.Background(), mtcRequest("tenant-ns"))
 	if err == nil {
 		t.Fatal("expected Proxy delete error to keep the reconcile unfinished")
@@ -2152,7 +2152,7 @@ func TestReconcileDeleteForceRemovesFinalizerDespiteProxyForbidden(t *testing.T)
 	proxy := &praxisv1alpha1.Proxy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      PraxisProxyName("redteam"),
-			Namespace: "test-infra-ns",
+			Namespace: "tenant-ns",
 			UID:       "proxy-uid",
 			Labels:    map[string]string{LabelManagedBy: ManagedByAIGatewayController},
 		},
@@ -2170,7 +2170,7 @@ func TestReconcileDeleteForceRemovesFinalizerDespiteProxyForbidden(t *testing.T)
 	}
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, proxy).WithInterceptorFuncs(funcs).Build()
 
-	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Minute, DeletionTimeout: 10 * time.Minute}
+	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Minute, DeletionTimeout: 10 * time.Minute, EnablePraxisProxy: true}
 	if _, err := r.Reconcile(context.Background(), mtcRequest("tenant-ns")); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
