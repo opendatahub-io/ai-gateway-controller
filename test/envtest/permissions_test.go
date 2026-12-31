@@ -54,21 +54,17 @@ func testShippedPermissions(t *testing.T, c client.Client) {
 	assertAccess(t, c, true, authv1.ResourceAttributes{
 		Namespace: tenantNamespace, Resource: "pods/log", Verb: "get",
 	})
-	// OpenShift sign-in for the consumer portal: the controller may create
-	// OAuthClients (RBAC cannot scope create by name), but read, change and
-	// delete only the default tenant's portal client, and never list or
-	// watch OAuthClients. It only reads the cluster Authentication config.
-	const portalOAuthClient = "maas-consumer-portal-models-as-a-service"
-	assertAccess(t, c, true, authv1.ResourceAttributes{
-		Group: "oauth.openshift.io", Resource: "oauthclients", Verb: "create",
-	})
-	for _, verb := range []string{"get", "update", "patch", "delete"} {
-		assertAccess(t, c, true, authv1.ResourceAttributes{
-			Group: "oauth.openshift.io", Resource: "oauthclients", Name: portalOAuthClient, Verb: verb,
-		})
-		assertAccess(t, c, false, authv1.ResourceAttributes{
-			Group: "oauth.openshift.io", Resource: "oauthclients", Name: "openshift-console", Verb: verb,
-		})
+	// OpenShift sign-in for the consumer portal: every AITenant gets its own
+	// OAuthClient (RHAI-149713), and RBAC cannot scope create by name, so all
+	// OAuthClient verbs are granted cluster-wide; the controller still never
+	// lists or watches OAuthClients (ownership is enforced by labels in the
+	// reconciler, not RBAC). It only reads the cluster Authentication config.
+	for _, verb := range []string{"create", "get", "update", "patch", "delete"} {
+		for _, name := range []string{"maas-consumer-portal-models-as-a-service", "maas-consumer-portal-tenant-b"} {
+			assertAccess(t, c, true, authv1.ResourceAttributes{
+				Group: "oauth.openshift.io", Resource: "oauthclients", Name: name, Verb: verb,
+			})
+		}
 	}
 	for _, verb := range []string{"list", "watch", "deletecollection"} {
 		assertAccess(t, c, false, authv1.ResourceAttributes{

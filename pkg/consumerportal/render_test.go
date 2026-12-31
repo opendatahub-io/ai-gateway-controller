@@ -698,3 +698,52 @@ func TestRenderSetsCABundleHashAnnotation(t *testing.T) {
 		}
 	}
 }
+
+// TestRenderPerTenantNames renders the same manifests for two tenants and
+// asserts the non-default tenant's objects are its own: every object name is
+// tenant-derived and none is shared with the default tenant's render, and no
+// token is left unreplaced (RHAI-149713).
+func TestRenderPerTenantNames(t *testing.T) {
+	built, err := render.Build(testManifestPath)
+	if err != nil {
+		t.Fatalf("render.Build: %v", err)
+	}
+	renderNames := func(tenantName string) map[string]struct{} {
+		t.Helper()
+		names := map[string]struct{}{}
+		for _, u := range Render(built, Params{
+			Namespace:          testInfraNamespace,
+			DashboardNamespace: DefaultDashboardNamespace,
+			GatewayName:        testGatewayName,
+			GatewayNamespace:   testGatewayNamespace,
+			OIDCIssuerURL:      testIssuer,
+			OIDCClientID:       "test-client",
+			TenantName:         tenantName,
+		}) {
+			names[u.GetName()] = struct{}{}
+			raw, err := json.Marshal(u.Object)
+			if err != nil {
+				t.Fatalf("marshal %s %s: %v", u.GetKind(), u.GetName(), err)
+			}
+			if strings.Contains(string(raw), "CONSUMER_PORTAL_") {
+				t.Errorf("%s %s still contains an unreplaced token: %s", u.GetKind(), u.GetName(), raw)
+			}
+		}
+		return names
+	}
+	defaults := renderNames(tenant.DefaultAITenantName)
+	others := renderNames("tenant-b")
+	if len(defaults) == 0 || len(defaults) != len(others) {
+		t.Fatalf("rendered %d objects for the default tenant and %d for tenant-b", len(defaults), len(others))
+	}
+	for name := range others {
+		if _, shared := defaults[name]; shared {
+			t.Errorf("object name %q collides across tenants", name)
+		}
+	}
+	// The ReferenceGrant from the default render sits in the dashboard
+	// namespace; tenant-b's must be there too, under its own name.
+	if _, ok := others["maas-portal-route-tenant-b"]; !ok {
+		t.Errorf("tenant-b render missing its ReferenceGrant: %v", others)
+	}
+}

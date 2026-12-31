@@ -32,11 +32,11 @@ import (
 )
 
 // ReasonAITenantFailed is the ConsumerPortalProxyReady reason while the
-// default AITenant is Failed: the portal keeps serving its last configuration
+// AITenant is Failed: the portal keeps serving its last configuration
 // (it is not torn down), and this reason tells the admin why it may not work.
 const ReasonAITenantFailed = "AITenantFailed"
 
-// tenantState classifies the default AITenant for the consumer portal.
+// tenantState classifies the AITenant for the consumer portal.
 type tenantState int
 
 const (
@@ -89,7 +89,7 @@ func (r *Reconciler) classifyAITenant(ctx context.Context, mtc *unstructured.Uns
 	}
 }
 
-// handleTenantNotReady acts on a default AITenant that is not ready:
+// handleTenantNotReady acts on an AITenant that is not ready:
 //
 //   - missing or terminating: tear the portal down (routes, proxy, OAuthClient,
 //     credentials) and release the finalizer;
@@ -104,28 +104,28 @@ func (r *Reconciler) handleTenantNotReady(ctx context.Context, log logr.Logger, 
 	infraNamespace string, aitenant *unstructured.Unstructured, state tenantState) (ctrl.Result, error) {
 	switch state {
 	case tenantMissing:
-		log.Info("the default AITenant no longer exists; removing the consumer portal")
+		log.Info("the AITenant no longer exists; removing the consumer portal")
 		return ctrl.Result{}, r.disable(ctx, mtc, infraNamespace, nil)
 	case tenantTerminating:
-		log.Info("the default AITenant is being deleted; removing the consumer portal")
+		log.Info("the AITenant is being deleted; removing the consumer portal")
 		return ctrl.Result{}, r.disable(ctx, mtc, infraNamespace, aitenant)
 	case tenantFailed:
 		if !PortalEnabled(aitenant) {
-			log.Info("consumer portal is disabled on the Failed default AITenant; removing the auth proxy")
+			log.Info("consumer portal is disabled on the Failed AITenant; removing the auth proxy")
 			return ctrl.Result{}, r.disable(ctx, mtc, infraNamespace, aitenant)
 		}
 		if controllerutil.ContainsFinalizer(mtc, CleanupFinalizer) {
 			message := aitenantFailedMessage(aitenant)
-			log.Info("the default AITenant is Failed; the consumer portal keeps serving its last configuration", "detail", message)
+			log.Info("the AITenant is Failed; the consumer portal keeps serving its last configuration", "detail", message)
 			if err := r.setProxyCondition(ctx, aitenant, conditionFalse, ReasonAITenantFailed, message, aitenant.GetGeneration()); err != nil {
 				return ctrl.Result{}, err
 			}
 		} else {
-			log.Info("the default AITenant is Failed and no consumer portal was deployed; will retry")
+			log.Info("the AITenant is Failed and no consumer portal was deployed; will retry")
 		}
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	default:
-		log.Info("default AITenant is not ready yet; will retry")
+		log.Info("AITenant is not ready yet; will retry")
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	}
 }

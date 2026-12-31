@@ -93,11 +93,13 @@ func CookieExpire(aitenant *unstructured.Unstructured) time.Duration {
 // Secret, the controller builds the credentials from it and generates the
 // cookie secret once. Otherwise it uses a credentials Secret created by an
 // administrator. ready is false while a required Secret is missing.
-func (r *Reconciler) reconcileCredentials(ctx context.Context, log logr.Logger, aitenant *unstructured.Unstructured, infraNamespace string) (hash string, ready bool, err error) {
+func (r *Reconciler) reconcileCredentials(ctx context.Context, log logr.Logger, aitenant *unstructured.Unstructured,
+	infraNamespace, instance string) (hash string, ready bool, err error) {
+	names := portalNamesFor(aitenant.GetName())
 	existing := &corev1.Secret{}
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: infraNamespace, Name: CredentialsSecretName}, existing); err != nil {
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: infraNamespace, Name: names.CredentialsSecretName}, existing); err != nil {
 		if !apierrors.IsNotFound(err) {
-			return "", false, fmt.Errorf("get Secret %s/%s: %w", infraNamespace, CredentialsSecretName, err)
+			return "", false, fmt.Errorf("get Secret %s/%s: %w", infraNamespace, names.CredentialsSecretName, err)
 		}
 		existing = nil
 	}
@@ -106,7 +108,7 @@ func (r *Reconciler) reconcileCredentials(ctx context.Context, log logr.Logger, 
 	if !ok {
 		if existing == nil {
 			log.Info("auth proxy credentials Secret does not exist yet and spec.oidc.clientSecretRef is unset; will retry",
-				"namespace", infraNamespace, "secret", CredentialsSecretName)
+				"namespace", infraNamespace, "secret", names.CredentialsSecretName)
 			return "", false, nil
 		}
 		return credentialsHash(existing.Data), true, nil
@@ -152,7 +154,7 @@ func (r *Reconciler) reconcileCredentials(ctx context.Context, log logr.Logger, 
 		keyClientSecret: clientSecret,
 		keyCookieSecret: cookieSecret,
 	}
-	if err := render.Apply(ctx, r.Client, []unstructured.Unstructured{credentialsSecret(infraNamespace, data)}); err != nil {
+	if err := render.Apply(ctx, r.Client, []unstructured.Unstructured{credentialsSecret(infraNamespace, data, names, instance)}); err != nil {
 		return "", false, fmt.Errorf("apply credentials Secret: %w", err)
 	}
 	return credentialsHash(data), true, nil
@@ -164,7 +166,7 @@ func OIDCClientID(aitenant *unstructured.Unstructured) string {
 	return clientID
 }
 
-func credentialsSecret(namespace string, data map[string][]byte) unstructured.Unstructured {
+func credentialsSecret(namespace string, data map[string][]byte, names portalNames, instance string) unstructured.Unstructured {
 	encoded := make(map[string]any, len(data))
 	for k, v := range data {
 		encoded[k] = base64.StdEncoding.EncodeToString(v)
@@ -175,12 +177,13 @@ func credentialsSecret(namespace string, data map[string][]byte) unstructured.Un
 		"type":       string(corev1.SecretTypeOpaque),
 		"data":       encoded,
 	}}
-	u.SetName(CredentialsSecretName)
+	u.SetName(names.CredentialsSecretName)
 	u.SetNamespace(namespace)
 	u.SetLabels(map[string]string{
 		tenant.LabelManagedBy:       tenant.ManagedByAIGatewayController,
-		"app.kubernetes.io/name":    AuthProxyName,
+		"app.kubernetes.io/name":    names.ProxyName,
 		"app.kubernetes.io/part-of": "maas-consumer-portal",
+		LabelPortalInstance:         instance,
 	})
 	return u
 }

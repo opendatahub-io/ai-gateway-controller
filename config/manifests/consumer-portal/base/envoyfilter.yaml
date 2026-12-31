@@ -11,9 +11,9 @@
 apiVersion: networking.istio.io/v1alpha3
 kind: EnvoyFilter
 metadata:
-  name: maas-consumer-portal-extproc-bypass
+  name: CONSUMER_PORTAL_ENVOYFILTER_NAME
   labels:
-    app.kubernetes.io/name: maas-consumer-portal
+    app.kubernetes.io/name: CONSUMER_PORTAL_PORTAL_ROUTE_NAME
     app.kubernetes.io/part-of: maas-consumer-portal
 spec:
   # Keep the portal's independent route merges at a distinct priority
@@ -29,7 +29,7 @@ spec:
         routeConfiguration:
           vhost:
             route:
-              name: "CONSUMER_PORTAL_INFRA_NAMESPACE.maas-consumer-portal.0"
+              name: "CONSUMER_PORTAL_INFRA_NAMESPACE.CONSUMER_PORTAL_PORTAL_ROUTE_NAME.0"
       patch:
         operation: MERGE
         value:
@@ -46,7 +46,7 @@ spec:
         routeConfiguration:
           vhost:
             route:
-              name: "CONSUMER_PORTAL_INFRA_NAMESPACE.maas-consumer-portal.1"
+              name: "CONSUMER_PORTAL_INFRA_NAMESPACE.CONSUMER_PORTAL_PORTAL_ROUTE_NAME.1"
       patch:
         operation: MERGE
         value:
@@ -63,7 +63,7 @@ spec:
         routeConfiguration:
           vhost:
             route:
-              name: "CONSUMER_PORTAL_INFRA_NAMESPACE.maas-consumer-portal-oauth2.0"
+              name: "CONSUMER_PORTAL_INFRA_NAMESPACE.CONSUMER_PORTAL_OAUTH_ROUTE_NAME.0"
       patch:
         operation: MERGE
         value:

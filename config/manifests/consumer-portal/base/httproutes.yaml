@@ -1,9 +1,9 @@
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
-  name: maas-consumer-portal
+  name: CONSUMER_PORTAL_PORTAL_ROUTE_NAME
   labels:
-    app.kubernetes.io/name: maas-consumer-portal
+    app.kubernetes.io/name: CONSUMER_PORTAL_PORTAL_ROUTE_NAME
     app.kubernetes.io/part-of: maas-consumer-portal
 spec:
   parentRefs:
@@ -75,9 +75,9 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
-  name: maas-consumer-portal-oauth2
+  name: CONSUMER_PORTAL_OAUTH_ROUTE_NAME
   labels:
-    app.kubernetes.io/name: maas-consumer-portal-oauth2
+    app.kubernetes.io/name: CONSUMER_PORTAL_OAUTH_ROUTE_NAME
     app.kubernetes.io/part-of: maas-consumer-portal
 spec:
   parentRefs:
@@ -90,5 +90,5 @@ spec:
             type: PathPrefix
             value: /oauth2
       backendRefs:
-        - name: maas-consumer-portal-auth-proxy
+        - name: CONSUMER_PORTAL_PROXY_NAME
           port: 4180

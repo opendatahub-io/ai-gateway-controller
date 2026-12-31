@@ -1,5 +1,5 @@
 # MaaS consumer portal auth proxy in OpenShift sign-in mode, reconciled by
-# pkg/consumerportal when the default AITenant has no spec.oidc and the cluster
+# pkg/consumerportal when an AITenant has no spec.oidc and the cluster
 # uses OpenShift OAuth. It reuses the OIDC base and only swaps what depends on
 # the sign-in provider: the proxy arguments, its credentials Secret, the
 # service account token mount, and the session AuthPolicy's token checks. The
@@ -16,10 +16,10 @@ patches:
       group: apps
       version: v1
       kind: Deployment
-      name: maas-consumer-portal-auth-proxy
+      name: CONSUMER_PORTAL_PROXY_NAME
   - path: authpolicy-patch.yaml
     target:
       group: kuadrant.io
       version: v1
       kind: AuthPolicy
-      name: maas-consumer-portal-session
+      name: CONSUMER_PORTAL_SESSION_POLICY_NAME

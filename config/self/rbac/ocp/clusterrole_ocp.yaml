@@ -13,21 +13,19 @@ rules:
 - apiGroups: ["route.openshift.io"]
   resources: ["routes"]
   verbs: ["get", "list"]
-# OpenShift sign-in for the consumer portal (default AITenant without
-# spec.oidc): the controller registers the auth proxy as an OpenShift OAuth
-# client, with the Gateway callback as its redirect URI, and reads the cluster
-# authentication type to know whether the OpenShift OAuth server exists.
-# OAuthClients are cluster-scoped identity trust objects, so the grant is kept
-# to the portal's own client: RBAC cannot scope create by name, but every other
-# verb is limited to the default tenant's client, and nothing lists or watches
-# OAuthClients.
+# OpenShift sign-in for the consumer portal (an AITenant without spec.oidc):
+# the controller registers each tenant's auth proxy as an OpenShift OAuth
+# client, with the tenant Gateway callback as its redirect URI, and reads the
+# cluster authentication type to know whether the OpenShift OAuth server
+# exists. OAuthClients are cluster-scoped identity trust objects, but every
+# tenant now gets its own client (RHAI-149713), and RBAC cannot scope create
+# by name, so all OAuthClient verbs are granted cluster-wide. The controller
+# still only touches clients it owns (managed-by and portal-instance labels;
+# another owner's client makes the portal fail closed with OAuthClientConflict
+# instead of taking it over), and nothing lists or watches OAuthClients.
 - apiGroups: ["oauth.openshift.io"]
   resources: ["oauthclients"]
-  verbs: ["create"]
-- apiGroups: ["oauth.openshift.io"]
-  resources: ["oauthclients"]
-  resourceNames: ["maas-consumer-portal-models-as-a-service"]
-  verbs: ["get", "update", "patch", "delete"]
+  verbs: ["create", "get", "update", "patch", "delete"]
 - apiGroups: ["config.openshift.io"]
   resources: ["authentications"]
   verbs: ["get", "list", "watch"]

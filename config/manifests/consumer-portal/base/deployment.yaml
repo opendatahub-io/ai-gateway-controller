@@ -4,9 +4,9 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: maas-consumer-portal-auth-proxy
+  name: CONSUMER_PORTAL_PROXY_NAME
   labels:
-    app.kubernetes.io/name: maas-consumer-portal-auth-proxy
+    app.kubernetes.io/name: CONSUMER_PORTAL_PROXY_NAME
     app.kubernetes.io/part-of: maas-consumer-portal
   annotations:
     # Namespace is applied by pkg/consumerportal Render SetNamespace; overlay
@@ -25,14 +25,16 @@ spec:
   # reverting it; the API server defaults a new Deployment to 1.
   selector:
     matchLabels:
-      app.kubernetes.io/name: maas-consumer-portal-auth-proxy
+      app.kubernetes.io/name: CONSUMER_PORTAL_PROXY_NAME
+      ai-gateway-controller.opendatahub.io/consumer-portal-instance: CONSUMER_PORTAL_INSTANCE
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: maas-consumer-portal-auth-proxy
+        app.kubernetes.io/name: CONSUMER_PORTAL_PROXY_NAME
         app.kubernetes.io/part-of: maas-consumer-portal
+        ai-gateway-controller.opendatahub.io/consumer-portal-instance: CONSUMER_PORTAL_INSTANCE
     spec:
-      serviceAccountName: maas-consumer-portal-auth-proxy
+      serviceAccountName: CONSUMER_PORTAL_PROXY_NAME
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -81,17 +83,17 @@ spec:
             - name: OAUTH2_PROXY_CLIENT_ID
               valueFrom:
                 secretKeyRef:
-                  name: maas-consumer-portal-auth-proxy-creds
+                  name: CONSUMER_PORTAL_CREDS_SECRET_NAME
                   key: OAUTH2_PROXY_CLIENT_ID
             - name: OAUTH2_PROXY_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: maas-consumer-portal-auth-proxy-creds
+                  name: CONSUMER_PORTAL_CREDS_SECRET_NAME
                   key: OAUTH2_PROXY_CLIENT_SECRET
             - name: OAUTH2_PROXY_COOKIE_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: maas-consumer-portal-auth-proxy-creds
+                  name: CONSUMER_PORTAL_CREDS_SECRET_NAME
                   key: OAUTH2_PROXY_COOKIE_SECRET
           ports:
             - name: https
@@ -133,7 +135,7 @@ spec:
       volumes:
         - name: tls
           secret:
-            secretName: maas-consumer-portal-auth-proxy-tls
+            secretName: CONSUMER_PORTAL_TLS_SECRET_NAME
         - name: trusted-ca
           configMap:
             name: odh-trusted-ca-bundle

@@ -122,9 +122,13 @@ func (p Params) tokenReviewAudience() string {
 
 // Render substitutes the CONSUMER_PORTAL_* tokens, places every resource in
 // the infrastructure namespace, and labels it as managed by this controller.
+// Object names come from the tenant's portalNames (see names.go): the default
+// AITenant renders the names this controller has always deployed, and every
+// other tenant renders its own, tenant-suffixed set.
 func Render(resources []unstructured.Unstructured, p Params) []unstructured.Unstructured {
+	names := portalNamesFor(p.TenantName)
 	portalServiceFQDN := PortalServiceName + "." + p.DashboardNamespace + ".svc.cluster.local"
-	proxyServiceFQDN := AuthProxyName + "." + p.Namespace + ".svc.cluster.local"
+	proxyServiceFQDN := names.proxyServiceFQDN(p.Namespace)
 	replacer := strings.NewReplacer(
 		"CONSUMER_PORTAL_AUTH_PROXY_IMAGE", p.Image,
 		"CONSUMER_PORTAL_OIDC_ISSUER_URL", p.OIDCIssuerURL,
@@ -140,11 +144,23 @@ func Render(resources []unstructured.Unstructured, p Params) []unstructured.Unst
 		"CONSUMER_PORTAL_DASHBOARD_NAMESPACE", p.DashboardNamespace,
 		"CONSUMER_PORTAL_INFRA_NAMESPACE", p.Namespace,
 		"CONSUMER_PORTAL_TENANT_NAME", p.TenantName,
+		"CONSUMER_PORTAL_INSTANCE", p.Instance,
 		"CONSUMER_PORTAL_TENANT_API_URL", "https://"+p.Hostname+"/maas-api",
 		"CONSUMER_PORTAL_PORTAL_SERVICE_FQDN", portalServiceFQDN,
 		"CONSUMER_PORTAL_PROXY_SERVICE_FQDN", proxyServiceFQDN,
-		"CONSUMER_PORTAL_PROXY_URL", "https://"+proxyServiceFQDN+":4180/oauth2/auth",
+		"CONSUMER_PORTAL_PROXY_URL", names.proxyAuthURL(p.Namespace),
 		"CONSUMER_PORTAL_TOKENREVIEW_AUDIENCE", p.tokenReviewAudience(),
+		"CONSUMER_PORTAL_PROXY_NAME", names.ProxyName,
+		"CONSUMER_PORTAL_TLS_SECRET_NAME", names.TLSSecretName,
+		"CONSUMER_PORTAL_CREDS_SECRET_NAME", names.CredentialsSecretName,
+		"CONSUMER_PORTAL_OAUTH_CREDS_SECRET_NAME", names.OAuthCredentialsSecretName,
+		"CONSUMER_PORTAL_PORTAL_ROUTE_NAME", names.PortalRouteName,
+		"CONSUMER_PORTAL_OAUTH_ROUTE_NAME", names.OAuthRouteName,
+		"CONSUMER_PORTAL_ANONYMOUS_POLICY_NAME", names.AnonymousPolicyName,
+		"CONSUMER_PORTAL_SESSION_POLICY_NAME", names.SessionPolicyName,
+		"CONSUMER_PORTAL_BACKEND_TLS_DR_NAME", names.BackendTLSDestinationRuleName,
+		"CONSUMER_PORTAL_PROXY_BACKEND_TLS_DR_NAME", names.ProxyBackendTLSDestinationRuleName,
+		"CONSUMER_PORTAL_ENVOYFILTER_NAME", names.EnvoyFilterName,
 	)
 	out := make([]unstructured.Unstructured, 0, len(resources))
 	for i := range resources {
@@ -170,7 +186,7 @@ func Render(resources []unstructured.Unstructured, p Params) []unstructured.Unst
 		if u.GetKind() == "Deployment" {
 			addProviderCAFiles(u, p.ProviderCAKeys)
 			if p.RedisConnectionURL != "" {
-				addRedisSessionEnv(u)
+				addRedisSessionEnv(u, names.RedisSecretName)
 			}
 			if p.CABundleHash != "" {
 				_ = unstructured.SetNestedField(u.Object, p.CABundleHash,
@@ -198,7 +214,7 @@ func Render(resources []unstructured.Unstructured, p Params) []unstructured.Unst
 // than container arguments: command-line expansion of $(VAR) leaves a
 // literal reference when the optional password key is absent, and expanded
 // argument values are visible in the process command line.
-func addRedisSessionEnv(deployment *unstructured.Unstructured) {
+func addRedisSessionEnv(deployment *unstructured.Unstructured, redisSecretName string) {
 	containers, _, _ := unstructured.NestedSlice(deployment.Object,
 		"spec", "template", "spec", "containers")
 	for i := range containers {
@@ -215,7 +231,7 @@ func addRedisSessionEnv(deployment *unstructured.Unstructured) {
 			map[string]any{
 				"name": "OAUTH2_PROXY_REDIS_CONNECTION_URL",
 				"valueFrom": map[string]any{"secretKeyRef": map[string]any{
-					"name": RedisSecretName, "key": "connection-url",
+					"name": redisSecretName, "key": "connection-url",
 				}},
 			},
 			map[string]any{
@@ -223,7 +239,7 @@ func addRedisSessionEnv(deployment *unstructured.Unstructured) {
 				// which oauth2-proxy treats as no authentication.
 				"name": "OAUTH2_PROXY_REDIS_PASSWORD",
 				"valueFrom": map[string]any{"secretKeyRef": map[string]any{
-					"name": RedisSecretName, "key": "password", "optional": true,
+					"name": redisSecretName, "key": "password", "optional": true,
 				}},
 			},
 		)
@@ -276,14 +292,6 @@ func replaceStrings(v any, replacer *strings.Replacer) any {
 	default:
 		return v
 	}
-}
-
-// IsDefaultTenant reports whether the MaasTenantConfig belongs to the default
-// AITenant, the only tenant that serves the consumer portal in the MVP.
-func IsDefaultTenant(mtc *unstructured.Unstructured) bool {
-	labels := mtc.GetLabels()
-	return labels[tenant.LabelManagedByAITenant] == "true" &&
-		labels[tenant.LabelTenantName] == tenant.DefaultAITenantName
 }
 
 // InfraNamespace returns the namespace where maas-controller runs the

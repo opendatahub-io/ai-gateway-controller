@@ -1,9 +1,9 @@
 apiVersion: networking.istio.io/v1
 kind: DestinationRule
 metadata:
-  name: maas-consumer-portal-backend-tls
+  name: CONSUMER_PORTAL_BACKEND_TLS_DR_NAME
   labels:
-    app.kubernetes.io/name: maas-consumer-portal
+    app.kubernetes.io/name: CONSUMER_PORTAL_PORTAL_ROUTE_NAME
     app.kubernetes.io/part-of: maas-consumer-portal
 spec:
   host: CONSUMER_PORTAL_PORTAL_SERVICE_FQDN
@@ -19,9 +19,9 @@ spec:
 apiVersion: networking.istio.io/v1
 kind: DestinationRule
 metadata:
-  name: maas-consumer-portal-auth-proxy-backend-tls
+  name: CONSUMER_PORTAL_PROXY_BACKEND_TLS_DR_NAME
   labels:
-    app.kubernetes.io/name: maas-consumer-portal-auth-proxy
+    app.kubernetes.io/name: CONSUMER_PORTAL_PROXY_NAME
     app.kubernetes.io/part-of: maas-consumer-portal
 spec:
   host: CONSUMER_PORTAL_PROXY_SERVICE_FQDN
