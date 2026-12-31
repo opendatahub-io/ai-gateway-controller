@@ -409,7 +409,7 @@ func (r *Reconciler) deleteStandbyResources(ctx context.Context, tenantID, gatew
 		if _, shared := own[target]; shared {
 			continue
 		}
-		if err := r.deleteResourceIfOwned(ctx, target.gvk, target.name, target.namespace); err != nil {
+		if err := r.deleteResourceIfOwned(ctx, target.gvk, target.name, target.namespace, tenantNamespace); err != nil {
 			return err
 		}
 	}
