@@ -72,7 +72,8 @@ func (r *Reconciler) ensureTenantPraxisProxy(ctx context.Context, log logr.Logge
 	tenantConfigNS := mtc.GetNamespace()
 	existing := &praxisv1alpha1.Proxy{}
 	key := types.NamespacedName{Name: name, Namespace: gatewayNamespace}
-	switch err := r.Client.Get(ctx, key, existing); {
+	err := r.APIReader.Get(ctx, key, existing)
+	switch {
 	case err == nil && !isManagedTenantPraxisProxy(existing):
 		return fmt.Errorf("proxy %s/%s exists but is not managed by %s; refusing to adopt", gatewayNamespace, name, ManagedByAIGatewayController)
 	case err == nil && foreignTenantConfig(existing, tenantConfigNS):
@@ -81,6 +82,7 @@ func (r *Reconciler) ensureTenantPraxisProxy(ctx context.Context, log logr.Logge
 	case err != nil && !apierrors.IsNotFound(err):
 		return fmt.Errorf("get proxy %s/%s: %w", gatewayNamespace, name, err)
 	}
+	create := apierrors.IsNotFound(err)
 
 	replicas := int32(1)
 	spec := renderTenantPraxisProxySpec()
@@ -103,9 +105,16 @@ func (r *Reconciler) ensureTenantPraxisProxy(ctx context.Context, log logr.Logge
 		},
 		Spec: spec,
 	}
-	//nolint:staticcheck // no generated ApplyConfiguration for praxis.io Proxy; same as render.Apply.
-	if err := r.Client.Patch(ctx, proxy, client.Apply, client.FieldOwner(render.FieldOwner), client.ForceOwnership); err != nil {
-		return fmt.Errorf("apply proxy %s/%s: %w", gatewayNamespace, name, err)
+	if create {
+		if err := r.Client.Create(ctx, proxy); err != nil {
+			return fmt.Errorf("create proxy %s/%s: %w", gatewayNamespace, name, err)
+		}
+	} else {
+		proxy.SetResourceVersion(existing.GetResourceVersion())
+		//nolint:staticcheck // no generated ApplyConfiguration for praxis.io Proxy; same as render.Apply.
+		if err := r.Client.Patch(ctx, proxy, client.Apply, client.FieldOwner(render.FieldOwner), client.ForceOwnership); err != nil {
+			return fmt.Errorf("apply proxy %s/%s: %w", gatewayNamespace, name, err)
+		}
 	}
 	log.V(1).Info("ensured tenant praxis Proxy", "proxy", key.String())
 	return nil

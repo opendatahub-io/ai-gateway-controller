@@ -259,8 +259,10 @@ func TestManagerCacheByObjectScopesDeploymentsToManagedBy(t *testing.T) {
 
 func TestManagerCacheByObjectWithoutPraxisProxyKeepsPortalOnly(t *testing.T) {
 	byObject := managerCacheByObject(false)
-	if _, ok := byObject[&corev1.Secret{}]; ok {
-		t.Fatal("Secret ByObject must be absent when --enable-praxis-proxy is off")
+	for object := range byObject {
+		if _, ok := object.(*corev1.Secret); ok {
+			t.Fatal("Secret ByObject must be absent when --enable-praxis-proxy is off")
+		}
 	}
 	portalName := labels.Set{"app.kubernetes.io/name": consumerportal.AuthProxyName}
 	praxisManaged := labels.Set{tenant.LabelManagedBy: "gateway-controller"}

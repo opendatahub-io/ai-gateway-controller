@@ -18,6 +18,7 @@ package tenant
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	praxisv1alpha1 "github.com/praxis-proxy/gateway-controller/api/praxis/v1alpha1"
@@ -25,6 +26,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -34,8 +36,9 @@ import (
 
 const testGatewayNamespace = "gateway-system"
 
-// praxisProxyFakeClient emulates SSA Apply as Create-or-Update: the fake
-// client's tracker does not implement client.Apply.
+// praxisProxyFakeClient emulates SSA Apply as Update: the fake client's
+// tracker does not implement client.Apply. Create is used for the absent path.
+// A non-empty ResourceVersion that does not match the live object returns Conflict.
 func praxisProxyFakeClient(scheme *runtime.Scheme, objs ...client.Object) client.Client {
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithInterceptorFuncs(interceptor.Funcs{
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
@@ -44,10 +47,14 @@ func praxisProxyFakeClient(scheme *runtime.Scheme, objs ...client.Object) client
 			}
 			existing := obj.DeepCopyObject().(client.Object)
 			if err := c.Get(ctx, client.ObjectKeyFromObject(obj), existing); err != nil {
-				if apierrors.IsNotFound(err) {
-					return c.Create(ctx, obj)
-				}
 				return err
+			}
+			if rv := obj.GetResourceVersion(); rv != "" && rv != existing.GetResourceVersion() {
+				return apierrors.NewConflict(
+					schema.GroupResource{Group: praxisv1alpha1.GroupVersion.Group, Resource: "proxies"},
+					obj.GetName(),
+					nil,
+				)
 			}
 			obj.SetResourceVersion(existing.GetResourceVersion())
 			return c.Update(ctx, obj)
@@ -98,6 +105,10 @@ func TestEnsureAndDeleteTenantPraxisProxy(t *testing.T) {
 	if f := proxy.Spec.FilterChains[0].Filters[0]; f.InlineFilter == nil || f.InlineFilter.Type != "static_response" {
 		t.Fatalf("inline filter = %#v, want static_response", f.InlineFilter)
 	}
+	// Second ensure updates via Apply pinned to the live ResourceVersion.
+	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam", testGatewayNamespace); err != nil {
+		t.Fatalf("ensure update: %v", err)
+	}
 
 	if err := r.deleteTenantPraxisProxy(context.Background(), "redteam", testGatewayNamespace, mtc); err != nil {
 		t.Fatalf("delete: %v", err)
@@ -128,6 +139,73 @@ func TestEnsureTenantPraxisProxySkipsWithoutGatewayNamespace(t *testing.T) {
 	}
 	if len(list.Items) != 0 {
 		t.Fatalf("expected no Proxy without gateway namespace, got %d", len(list.Items))
+	}
+}
+
+func TestEnsureTenantPraxisProxyCreatesWhenAbsent(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := praxisv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	created, patched := false, false
+	c := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+			created = true
+			return c.Create(ctx, obj)
+		},
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			patched = true
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}).Build()
+	r := &Reconciler{Client: c, APIReader: c, EnablePraxisProxy: true}
+	mtc := NewMaasTenantConfig()
+	mtc.SetNamespace("tenant-ns")
+	if err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam", testGatewayNamespace); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	if !created {
+		t.Fatal("expected Create when Proxy is absent")
+	}
+	if patched {
+		t.Fatal("absent Proxy must not use Apply/ForceOwnership")
+	}
+}
+
+func TestEnsureTenantPraxisProxyReadsLiveNotCache(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := praxisv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	// Cache lag: informer misses the live Proxy that another tenant already owns.
+	live := &praxisv1alpha1.Proxy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      PraxisProxyName("redteam"),
+			Namespace: testGatewayNamespace,
+			Labels: map[string]string{
+				LabelManagedBy:    ManagedByAIGatewayController,
+				LabelTenantConfig: "victim-ns",
+			},
+		},
+	}
+	cacheClient := praxisProxyFakeClient(scheme)
+	liveClient := praxisProxyFakeClient(scheme, live)
+	r := &Reconciler{Client: cacheClient, APIReader: liveClient, EnablePraxisProxy: true}
+	mtc := NewMaasTenantConfig()
+	mtc.SetNamespace("attacker-ns")
+	err := r.ensureTenantPraxisProxy(context.Background(), log.Log, mtc, "redteam", testGatewayNamespace)
+	if err == nil {
+		t.Fatal("expected refuse when live Proxy belongs to another tenant-config")
+	}
+	if !strings.Contains(err.Error(), "tenant-config") {
+		t.Fatalf("error = %v, want tenant-config fence", err)
+	}
+	var list praxisv1alpha1.ProxyList
+	if err := cacheClient.List(context.Background(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 0 {
+		t.Fatalf("stale-cache path must not Create/Apply into the write client, got %d objects", len(list.Items))
 	}
 }
 

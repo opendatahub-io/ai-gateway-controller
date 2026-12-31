@@ -672,11 +672,22 @@ func (r *Reconciler) preparePraxisOwnerForApply(
 
 	// Tenant Proxy is best-effort while it does not carry traffic: failures
 	// (including an unmanaged same-name Proxy) must not block praxis-extproc
-	// apply.
-	if _, ok, err := r.aiTenantStillOwnedLive(ctx, mtc, aitenant.GetUID(), aitenant.GetGeneration()); err != nil {
+	// apply. GatewayRef is checked here too: aiTenantStillOwnedLive is
+	// identity-only, and the full apply fence runs only after this write.
+	if live, ok, err := r.aiTenantStillOwnedLive(ctx, mtc, aitenant.GetUID(), aitenant.GetGeneration()); err != nil {
 		log.Error(err, "live owning-AITenant check failed before tenant praxis Proxy; continuing with praxis-extproc path")
 	} else if !ok {
 		log.Info("owning AITenant is gone, terminating, or no longer matches the resolved identity; skipping tenant praxis Proxy")
+	} else if live != nil {
+		// live is nil only when wantUID is empty (test opt-out of the fence).
+		liveGWName, liveGWNamespace, liveGWReady := GatewayRef(live)
+		if !liveGWReady || liveGWName != gatewayName || liveGWNamespace != gatewayNamespace {
+			log.Info("owning AITenant gatewayRef changed before tenant praxis Proxy; skipping ensure (extproc path will re-resolve)",
+				"resolvedGateway", gatewayName+"/"+gatewayNamespace,
+				"liveGateway", liveGWName+"/"+liveGWNamespace)
+		} else if err := r.ensureTenantPraxisProxy(ctx, log, mtc, IdentifierFor(mtc), gatewayNamespace); err != nil {
+			log.Error(err, "tenant praxis Proxy ensure failed; continuing with praxis-extproc path")
+		}
 	} else if err := r.ensureTenantPraxisProxy(ctx, log, mtc, IdentifierFor(mtc), gatewayNamespace); err != nil {
 		log.Error(err, "tenant praxis Proxy ensure failed; continuing with praxis-extproc path")
 	}
