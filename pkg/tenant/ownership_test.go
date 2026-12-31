@@ -19,6 +19,7 @@ package tenant
 import (
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/render"
@@ -105,3 +106,36 @@ func TestShouldDeletePraxisResource(t *testing.T) {
 		})
 	}
 }
+
+func TestOwnedByTenantConfig(t *testing.T) {
+	t.Parallel()
+	obj := &metav1.ObjectMeta{Labels: map[string]string{LabelTenantConfig: "victim-ns"}}
+	if ownedByTenantConfig(obj, "attacker-ns") {
+		t.Fatal("expected foreign tenant-config to fail ownedByTenantConfig")
+	}
+	if !ownedByTenantConfig(obj, "victim-ns") {
+		t.Fatal("expected matching tenant-config to pass")
+	}
+	unstamped := &metav1.ObjectMeta{Labels: map[string]string{LabelManagedBy: ManagedByAIGatewayController}}
+	if !ownedByTenantConfig(unstamped, "any-ns") {
+		t.Fatal("unstamped legacy objects must remain deletable by their tenant")
+	}
+	if ownedByTenantConfig(obj, "") {
+		t.Fatal("empty tenant-config namespace must not claim ownership")
+	}
+}
+
+func TestForeignTenantConfig(t *testing.T) {
+	t.Parallel()
+	obj := &metav1.ObjectMeta{Labels: map[string]string{LabelTenantConfig: "victim-ns"}}
+	if !foreignTenantConfig(obj, "attacker-ns") {
+		t.Fatal("expected foreign stamp")
+	}
+	if foreignTenantConfig(obj, "victim-ns") {
+		t.Fatal("matching stamp is not foreign")
+	}
+	if foreignTenantConfig(&metav1.ObjectMeta{}, "attacker-ns") {
+		t.Fatal("unstamped is not foreign")
+	}
+}
+

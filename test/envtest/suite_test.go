@@ -11,6 +11,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	praxiscore "github.com/praxis-proxy/gateway-controller/pkg/controller/praxis"
+
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/consumerportal"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/controller"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/guardrail"
@@ -47,11 +49,27 @@ const (
 	gatewayNamespace = "tenant-gateways"
 )
 
-// startControlPlane registers the controllers as cmd/manager does. Scenarios use
-// the returned admin client to act as users and as the external MaaS controller.
+// startControlPlane registers controllers as cmd/manager does with
+// --enable-praxis-proxy off (default). Scenarios use the returned admin client
+// to act as users and as the external MaaS controller.
 //
 //nolint:ireturn // controller-runtime exposes clients through client.Client.
 func startControlPlane(t *testing.T, configure ...func(*controller.Reconciler)) client.Client {
+	t.Helper()
+	return startControlPlaneWith(t, false, configure...)
+}
+
+// startControlPlaneWithPraxisProxy is startControlPlane with --enable-praxis-proxy
+// on: embedded praxis core plus per-tenant Proxy ensure/delete.
+//
+//nolint:ireturn // controller-runtime exposes clients through client.Client.
+func startControlPlaneWithPraxisProxy(t *testing.T, configure ...func(*controller.Reconciler)) client.Client {
+	t.Helper()
+	return startControlPlaneWith(t, true, configure...)
+}
+
+//nolint:ireturn // controller-runtime exposes clients through client.Client.
+func startControlPlaneWith(t *testing.T, enablePraxisProxy bool, configure ...func(*controller.Reconciler)) client.Client {
 	t.Helper()
 	return startEnvironment(t, func(mgr ctrl.Manager) {
 		tenantController := &tenant.Reconciler{
@@ -61,6 +79,7 @@ func startControlPlane(t *testing.T, configure ...func(*controller.Reconciler)) 
 			Image:                "quay.io/example/praxis-extproc:test",
 			MaaSAPIRouteNameBase: "maas-api-route",
 			ResyncInterval:       time.Minute,
+			EnablePraxisProxy:     enablePraxisProxy,
 			Log:                  mgr.GetLogger().WithName("tenant"),
 			Recorder:             mgr.GetEventRecorder("tenant"),
 		}
@@ -98,5 +117,10 @@ func startControlPlane(t *testing.T, configure ...func(*controller.Reconciler)) 
 			Log:                   mgr.GetLogger().WithName("consumer-portal"),
 		}
 		require.NoError(t, portalController.SetupWithManager(mgr))
+		// Same as cmd/manager: Proxy → ConfigMap/Deployment/Service only when
+		// --enable-praxis-proxy is on.
+		if enablePraxisProxy {
+			require.NoError(t, praxiscore.AddToManager(mgr, praxiscore.Options{}))
+		}
 	})
 }

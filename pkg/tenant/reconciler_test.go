@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	praxisv1alpha1 "github.com/praxis-proxy/gateway-controller/api/praxis/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -66,6 +67,7 @@ func mtcSchemeForTests() *runtime.Scheme {
 	_ = corev1.AddToScheme(scheme)
 	_ = v1alpha1.AddToScheme(scheme)
 	_ = aigatewayv1alpha1.AddToScheme(scheme)
+	_ = praxisv1alpha1.AddToScheme(scheme)
 	scheme.AddKnownTypeWithName(MaasTenantConfigGVK, &unstructured.Unstructured{})
 	scheme.AddKnownTypeWithName(MaasTenantConfigGVK.GroupVersion().WithKind("MaasTenantConfigList"), &unstructured.UnstructuredList{})
 	scheme.AddKnownTypeWithName(AITenantGVK, &unstructured.Unstructured{})
@@ -483,13 +485,14 @@ func withDeletionTimestamp(u *unstructured.Unstructured) *unstructured.Unstructu
 }
 
 // recorder captures what Reconciler did against the fake client, split by
-// target so tests can assert on praxis-extproc resource applies,
-// MaasTenantConfig finalizer/marker maintenance, and cleanup deletes
-// independently.
+// target so tests can assert on praxis-extproc resource applies, Proxy
+// ensure writes, MaasTenantConfig finalizer/marker maintenance, and cleanup
+// deletes independently.
 type recorder struct {
 	mu                 sync.Mutex
 	resourcePatchNames []string
 	resourcePatchKinds []string
+	proxyWrites        int
 	mtcPatches         int
 	mtcUpdates         int
 	deletedNames       []string
@@ -502,19 +505,36 @@ func (r *recorder) funcs() interceptor.Funcs {
 		// natively, so delegate to make the change observable on a
 		// follow-up Get. Praxis-extproc resource applies use client.Apply
 		// (SSA), which the fake client's tracker does not implement, so
-		// those are recorded and short-circuited instead.
+		// those are recorded and short-circuited instead. Per-tenant Proxy
+		// Create/Apply are counted in proxyWrites (separate from snapshot())
+		// so gated paths can assert zero attempts even when Apply is discarded.
 		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
-			if obj.GetObjectKind().GroupVersionKind().Kind == MaasTenantConfigGVK.Kind {
+			kind := obj.GetObjectKind().GroupVersionKind().Kind
+			if kind == MaasTenantConfigGVK.Kind {
 				r.mu.Lock()
 				r.mtcPatches++
 				r.mu.Unlock()
 				return c.Patch(ctx, obj, patch, opts...)
 			}
+			if kind == "Proxy" {
+				r.mu.Lock()
+				r.proxyWrites++
+				r.mu.Unlock()
+				return nil
+			}
 			r.mu.Lock()
 			r.resourcePatchNames = append(r.resourcePatchNames, obj.GetName())
-			r.resourcePatchKinds = append(r.resourcePatchKinds, obj.GetObjectKind().GroupVersionKind().Kind)
+			r.resourcePatchKinds = append(r.resourcePatchKinds, kind)
 			r.mu.Unlock()
 			return nil
+		},
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if obj.GetObjectKind().GroupVersionKind().Kind == "Proxy" {
+				r.mu.Lock()
+				r.proxyWrites++
+				r.mu.Unlock()
+			}
+			return c.Create(ctx, obj, opts...)
 		},
 		// The payload-processing status claim uses an optimistic-concurrency
 		// Update (see claimPraxisSteady), which the fake client
@@ -541,6 +561,12 @@ func (r *recorder) snapshot() (resourcePatchNames []string, mtcPatches int, dele
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string(nil), r.resourcePatchNames...), r.mtcPatches, append([]string(nil), r.deletedNames...)
+}
+
+func (r *recorder) proxyWriteCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.proxyWrites
 }
 
 func (r *recorder) kindSnapshot() []string {
@@ -607,7 +633,7 @@ func TestReconcileAddsFinalizerAndRequeuesWhenGatewayRefMissing(t *testing.T) {
 	rec := &recorder{}
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant).WithInterceptorFuncs(rec.funcs()).Build()
 
-	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Hour}
+	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Hour, EnablePraxisProxy: true}
 	res, err := r.Reconcile(context.Background(), mtcRequest("ai-tenant-redteam"))
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -617,10 +643,19 @@ func TestReconcileAddsFinalizerAndRequeuesWhenGatewayRefMissing(t *testing.T) {
 	}
 	patched, mtcPatches, deleted := rec.snapshot()
 	if len(patched) != 0 || len(deleted) != 0 {
-		t.Fatalf("expected no resource applies/deletes before gatewayRef, got patched=%v deleted=%v", patched, deleted)
+		t.Fatalf("expected no praxis-extproc SSA applies/deletes before gatewayRef, got patched=%v deleted=%v", patched, deleted)
 	}
 	if mtcPatches != 1 {
 		t.Fatalf("mtcPatches = %d, want 1 (adding the cleanup finalizer)", mtcPatches)
+	}
+	if got := rec.proxyWriteCount(); got != 0 {
+		t.Fatalf("proxyWrites = %d, want 0 before gatewayRef / IPP handoff", got)
+	}
+	var proxy praxisv1alpha1.Proxy
+	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "tenant-ns", Name: PraxisProxyName("redteam")}, &proxy); err == nil {
+		t.Fatal("expected no tenant praxis Proxy before gatewayRef / IPP handoff")
+	} else if client.IgnoreNotFound(err) != nil {
+		t.Fatalf("get proxy: %v", err)
 	}
 
 	var got unstructured.Unstructured
@@ -630,6 +665,113 @@ func TestReconcileAddsFinalizerAndRequeuesWhenGatewayRefMissing(t *testing.T) {
 	}
 	if !controllerutil.ContainsFinalizer(&got, PraxisCleanupFinalizer) {
 		t.Fatal("expected PraxisCleanupFinalizer to be added even before gatewayRef is ready")
+	}
+}
+
+// TestReconcileSkipsTenantPraxisProxyWhenAITenantTerminating covers the
+// live ownership fence before Proxy provision: after the IPP handoff a
+// terminating AITenant still resolves for cleanup, but must not get a fresh
+// Proxy. The rest of the praxis-extproc path may still requeue.
+func TestReconcileSkipsTenantPraxisProxyWhenAITenantTerminating(t *testing.T) {
+	requireManifests(t)
+	scheme := mtcSchemeForTests()
+	mtc := withMarker(newMTC("tenant-ns", "redteam", PayloadProcessingBackendPraxis, "redteam", "ai-tenants"), PayloadProcessingStatusSteady)
+	// UID must be set: empty wantUID disables aiTenantStillOwnedLive (test opt-out).
+	// Ready + gatewayRef so prepare reaches mayDeploy and the Proxy ensure fence.
+	aitenant := withDeletionTimestamp(newAITenantOwner("redteam", "ai-tenants", AITenantPhaseActive, "my-gateway", "tenant-ns", "tenant-ns"))
+	aitenant.SetUID("uid-terminating")
+	rec := &recorder{}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, newGateway("my-gateway", "tenant-ns")).WithInterceptorFuncs(rec.funcs()).Build()
+
+	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Hour, EnablePraxisProxy: true}
+	res, err := r.Reconcile(context.Background(), mtcRequest("tenant-ns"))
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if res.RequeueAfter != constants.NotReadyRequeueInterval {
+		t.Fatalf("RequeueAfter = %v, want %v", res.RequeueAfter, constants.NotReadyRequeueInterval)
+	}
+	if got := rec.proxyWriteCount(); got != 0 {
+		t.Fatalf("proxyWrites = %d, want 0 while owning AITenant is terminating", got)
+	}
+	var proxy praxisv1alpha1.Proxy
+	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "tenant-ns", Name: PraxisProxyName("redteam")}, &proxy); err == nil {
+		t.Fatal("expected no tenant praxis Proxy while owning AITenant is terminating")
+	} else if client.IgnoreNotFound(err) != nil {
+		t.Fatalf("get proxy: %v", err)
+	}
+	patched, _, deleted := rec.snapshot()
+	if len(patched) != 0 || len(deleted) != 0 {
+		t.Fatalf("expected no praxis-extproc SSA while owner is terminating, got patched=%v deleted=%v", patched, deleted)
+	}
+}
+
+// TestReconcileSkipsTenantPraxisProxyWhenLiveGatewayRefChanged covers a
+// status-only gateway re-home between resolve and Proxy ensure: identity
+// (UID/generation/bind) still matches, but live gatewayRef no longer equals
+// the cached target. Proxy must not write into the stale namespace; ExtProc
+// later hits the full apply fence and requeues.
+func TestReconcileSkipsTenantPraxisProxyWhenLiveGatewayRefChanged(t *testing.T) {
+	requireManifests(t)
+	scheme := mtcSchemeForTests()
+	mtc := withMarker(newMTC("tenant-ns", "redteam", PayloadProcessingBackendPraxis, "redteam", "ai-tenants"), PayloadProcessingStatusSteady)
+	cached := newAITenantOwner("redteam", "ai-tenants", AITenantPhaseActive, "my-gateway", "tenant-ns", "tenant-ns")
+	cached.SetUID("uid-rehome")
+	live := cached.DeepCopy()
+	if err := unstructured.SetNestedMap(live.Object, map[string]any{"name": "my-gateway", "namespace": "gateway-b"}, "status", "gatewayRef"); err != nil {
+		t.Fatalf("set live gatewayRef: %v", err)
+	}
+	gw := newGateway("my-gateway", "tenant-ns")
+	rec := &recorder{}
+	cacheClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, cached, gw).WithInterceptorFuncs(rec.funcs()).Build()
+	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, live, gw).Build()
+
+	r := &Reconciler{Client: cacheClient, APIReader: liveClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Hour, EnablePraxisProxy: true}
+	res, err := r.Reconcile(context.Background(), mtcRequest("tenant-ns"))
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if res.RequeueAfter != constants.NotReadyRequeueInterval {
+		t.Fatalf("RequeueAfter = %v, want %v after live gatewayRef mismatch", res.RequeueAfter, constants.NotReadyRequeueInterval)
+	}
+	if got := rec.proxyWriteCount(); got != 0 {
+		t.Fatalf("proxyWrites = %d, want 0 when live gatewayRef differs from resolved target", got)
+	}
+	patched, _, deleted := rec.snapshot()
+	if len(patched) != 0 || len(deleted) != 0 {
+		t.Fatalf("expected no praxis-extproc SSA on stale gateway target, got patched=%v deleted=%v", patched, deleted)
+	}
+}
+
+// TestReconcileContinuesExtProcWhenUnmanagedProxyExists asserts Proxy
+// provision is best-effort: an unmanaged same-name Proxy must not block
+// IPP handoff / praxis-extproc apply.
+func TestReconcileContinuesExtProcWhenUnmanagedProxyExists(t *testing.T) {
+	requireManifests(t)
+	scheme := mtcSchemeForTests()
+	mtc := withMarker(newMTC("tenant-ns", "redteam", PayloadProcessingBackendPraxis, "redteam", "ai-tenants"), PayloadProcessingStatusSteady)
+	aitenant := newAITenantOwner("redteam", "ai-tenants", AITenantPhaseActive, "my-gateway", "tenant-ns", "tenant-ns")
+	unmanaged := &praxisv1alpha1.Proxy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      PraxisProxyName("redteam"),
+			Namespace: "tenant-ns",
+			Labels:    map[string]string{LabelManagedBy: "someone-else"},
+		},
+	}
+	rec := &recorder{}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, unmanaged, newGateway("my-gateway", "tenant-ns")).WithInterceptorFuncs(rec.funcs()).Build()
+
+	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Hour, EnablePraxisProxy: true}
+	res, err := r.Reconcile(context.Background(), mtcRequest("tenant-ns"))
+	if err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if res.RequeueAfter != time.Hour {
+		t.Fatalf("RequeueAfter = %v, want ResyncInterval after a successful apply", res.RequeueAfter)
+	}
+	patched, _, _ := rec.snapshot()
+	if len(patched) == 0 {
+		t.Fatal("expected praxis-extproc apply despite unmanaged tenant Proxy")
 	}
 }
 
@@ -1065,7 +1207,7 @@ func TestReconcileWaitsForBlockedMigrationMarker(t *testing.T) {
 	rec := &recorder{}
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, newGateway("my-gateway", "tenant-ns")).WithInterceptorFuncs(rec.funcs()).Build()
 
-	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Minute}
+	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Minute, EnablePraxisProxy: true}
 	res, err := r.Reconcile(context.Background(), mtcRequest("tenant-ns"))
 	if err != nil {
 		t.Fatalf("Reconcile: %v", err)
@@ -1078,6 +1220,15 @@ func TestReconcileWaitsForBlockedMigrationMarker(t *testing.T) {
 	names, _, _ := rec.snapshot()
 	if len(names) != 0 {
 		t.Fatalf("expected no praxis apply while the migration status is blocked, got %v", names)
+	}
+	if got := rec.proxyWriteCount(); got != 0 {
+		t.Fatalf("proxyWrites = %d, want 0 during handoff wait", got)
+	}
+	var proxy praxisv1alpha1.Proxy
+	if err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "tenant-ns", Name: PraxisProxyName("redteam")}, &proxy); err == nil {
+		t.Fatal("expected no tenant praxis Proxy during handoff wait")
+	} else if client.IgnoreNotFound(err) != nil {
+		t.Fatalf("get proxy: %v", err)
 	}
 }
 
@@ -2003,6 +2154,103 @@ func TestReconcileDeleteForceRemovesFinalizerAfterDeletionTimeout(t *testing.T) 
 	}
 	if mtcPatches != 1 {
 		t.Fatalf("mtcPatches = %d, want 1 (force-removing the cleanup finalizer)", mtcPatches)
+	}
+}
+
+// TestReconcileSwitchAwayRunsExtProcCleanupWhenProxyDeleteFails covers
+// independent cleanups: Proxy delete Forbidden must not skip ext-proc
+// teardown, and cleanup-complete must not be marked while Proxy remains.
+func TestReconcileSwitchAwayRunsExtProcCleanupWhenProxyDeleteFails(t *testing.T) {
+	scheme := mtcSchemeForTests()
+	mtc := withMarker(withMTCFinalizer(newMTC("tenant-ns", "redteam", PayloadProcessingBackendIPP, "redteam", "ai-tenants")), PayloadProcessingStatusSteady)
+	aitenant := newAITenantOwner("redteam", "ai-tenants", AITenantPhaseActive, "my-gateway", "tenant-ns", "tenant-ns")
+	proxy := &praxisv1alpha1.Proxy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      PraxisProxyName("redteam"),
+			Namespace: "tenant-ns",
+			UID:       "proxy-uid",
+			Labels:    map[string]string{LabelManagedBy: ManagedByAIGatewayController},
+		},
+	}
+	rec := &recorder{}
+	funcs := rec.funcs()
+	funcs.Delete = func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		if _, ok := obj.(*praxisv1alpha1.Proxy); ok {
+			return apierrors.NewForbidden(schema.GroupResource{Group: "praxis.io", Resource: "proxies"}, obj.GetName(), errors.New("denied"))
+		}
+		rec.mu.Lock()
+		rec.deletedNames = append(rec.deletedNames, obj.GetName())
+		rec.mu.Unlock()
+		return c.Delete(ctx, obj, opts...)
+	}
+	seed := seedPraxisOwnedForCleanup("redteam", "tenant-ns")
+	objs := append([]client.Object{mtc, aitenant, proxy}, seed...)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithInterceptorFuncs(funcs).Build()
+
+	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Minute, EnablePraxisProxy: true}
+	_, err := r.Reconcile(context.Background(), mtcRequest("tenant-ns"))
+	if err == nil {
+		t.Fatal("expected Proxy delete error to keep the reconcile unfinished")
+	}
+	if !apierrors.IsForbidden(err) && !strings.Contains(err.Error(), "cleanup tenant praxis Proxy") {
+		t.Fatalf("err = %v, want Proxy cleanup error", err)
+	}
+	_, mtcPatches, deleted := rec.snapshot()
+	for _, want := range expectedCleanupNames("redteam") {
+		assertContains(t, deleted, want)
+	}
+	if mtcPatches != 0 {
+		t.Fatalf("mtcPatches = %d, want 0 (must not mark cleanup complete or drop finalizer while Proxy delete failed)", mtcPatches)
+	}
+}
+
+// TestReconcileDeleteForceRemovesFinalizerDespiteProxyForbidden asserts
+// DeletionTimeout is checked before Proxy cleanup, so a persistent Forbidden
+// on Proxy delete cannot stick the finalizer past the deadline.
+func TestReconcileDeleteForceRemovesFinalizerDespiteProxyForbidden(t *testing.T) {
+	scheme := mtcSchemeForTests()
+	mtc := withMTCFinalizer(newMTC("tenant-ns", "redteam", PayloadProcessingBackendPraxis, "redteam", "ai-tenants"))
+	past := metav1.NewTime(time.Now().Add(-time.Hour))
+	mtc.SetDeletionTimestamp(&past)
+	aitenant := newAITenantOwner("redteam", "ai-tenants", AITenantPhaseActive, "my-gateway", "tenant-ns", "tenant-ns")
+	proxy := &praxisv1alpha1.Proxy{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      PraxisProxyName("redteam"),
+			Namespace: "tenant-ns",
+			UID:       "proxy-uid",
+			Labels:    map[string]string{LabelManagedBy: ManagedByAIGatewayController},
+		},
+	}
+	rec := &recorder{}
+	funcs := rec.funcs()
+	funcs.Delete = func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		if _, ok := obj.(*praxisv1alpha1.Proxy); ok {
+			return apierrors.NewForbidden(schema.GroupResource{Group: "praxis.io", Resource: "proxies"}, obj.GetName(), errors.New("denied"))
+		}
+		rec.mu.Lock()
+		rec.deletedNames = append(rec.deletedNames, obj.GetName())
+		rec.mu.Unlock()
+		return c.Delete(ctx, obj, opts...)
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc, aitenant, proxy).WithInterceptorFuncs(funcs).Build()
+
+	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Minute, DeletionTimeout: 10 * time.Minute, EnablePraxisProxy: true}
+	if _, err := r.Reconcile(context.Background(), mtcRequest("tenant-ns")); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	_, mtcPatches, _ := rec.snapshot()
+	if mtcPatches != 1 {
+		t.Fatalf("mtcPatches = %d, want 1 (force-removing the cleanup finalizer after timeout)", mtcPatches)
+	}
+	var got unstructured.Unstructured
+	got.SetGroupVersionKind(MaasTenantConfigGVK)
+	err := fakeClient.Get(context.Background(), client.ObjectKey{Namespace: "tenant-ns", Name: MaasTenantConfigInstanceName}, &got)
+	// Fake client deletes the object once the last finalizer is cleared under
+	// a deletionTimestamp; NotFound also means the finalizer is gone.
+	if err == nil && controllerutil.ContainsFinalizer(&got, PraxisCleanupFinalizer) {
+		t.Fatal("expected PraxisCleanupFinalizer removed after DeletionTimeout despite Proxy Forbidden")
+	} else if err != nil && !apierrors.IsNotFound(err) {
+		t.Fatalf("Get: %v", err)
 	}
 }
 

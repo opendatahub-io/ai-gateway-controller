@@ -17,6 +17,7 @@ limitations under the License.
 package tenant
 
 import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/render"
@@ -71,6 +72,31 @@ func shouldDeletePraxisResource(obj *unstructured.Unstructured) bool {
 		return true
 	}
 	return obj.GetLabels()[LabelManagedBy] == ManagedByAIGatewayController || hasSSAFieldManager(obj, render.FieldOwner)
+}
+
+// ownedByTenantConfig reports whether obj is stamped for tenantConfigNS
+// (the MaasTenantConfig namespace). A missing LabelTenantConfig is treated as
+// a pre-fence install so cleanup of unstamped objects still works; once
+// reconcile stamps the label, only that tenant may delete or adopt it.
+func ownedByTenantConfig(obj metav1.Object, tenantConfigNS string) bool {
+	if obj == nil || tenantConfigNS == "" {
+		return false
+	}
+	owner := obj.GetLabels()[LabelTenantConfig]
+	if owner == "" {
+		return true
+	}
+	return owner == tenantConfigNS
+}
+
+// foreignTenantConfig reports whether obj is stamped for a different
+// MaasTenantConfig than tenantConfigNS. Unstamped objects are not foreign.
+func foreignTenantConfig(obj metav1.Object, tenantConfigNS string) bool {
+	if obj == nil {
+		return false
+	}
+	owner := obj.GetLabels()[LabelTenantConfig]
+	return owner != "" && owner != tenantConfigNS
 }
 
 // ownedByMaaSController reports whether obj is a legacy IPP object of

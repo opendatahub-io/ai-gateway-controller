@@ -191,6 +191,38 @@ func TestControlPlane(t *testing.T) {
 		// Then the model reports its tenant not ready and keeps its routing.
 		awaitModelTenantNotReady(t, c, model, routeName)
 	})
+
+	t.Run("default control plane does not create tenant praxis Proxies", func(t *testing.T) {
+		// --enable-praxis-proxy defaults off; extproc still installs.
+		const namespace = "no-proxy-when-flag-off"
+		maas := maasFixture{client: c}
+		maas.existingPraxisTenant(t, namespace)
+		awaitPraxisInstalled(t, c, namespace)
+		awaitTenantPraxisProxyGone(t, c, namespace)
+	})
+}
+
+// TestTenantPraxisProxies covers --enable-praxis-proxy: per-tenant Proxy ensure
+// plus embedded praxis core materializing Deployment/Service, and switch-away
+// deleting only that tenant's Proxy.
+func TestTenantPraxisProxies(t *testing.T) {
+	c := startControlPlaneWithPraxisProxy(t)
+	const alpha, beta = "proxy-alpha", "proxy-beta"
+	maas := maasFixture{client: c}
+	maas.existingPraxisTenant(t, alpha)
+	maas.existingPraxisTenant(t, beta)
+	awaitPraxisInstalled(t, c, alpha)
+	awaitPraxisInstalled(t, c, beta)
+	awaitTenantPraxisProxyReady(t, c, alpha)
+	awaitTenantPraxisProxyReady(t, c, beta)
+
+	annotateTenantConfig(t, c, alpha, tenant.AnnotationPayloadProcessingType, tenant.PayloadProcessingBackendIPP)
+	awaitTenantPraxisProxyGone(t, c, alpha)
+	awaitTenantConfigState(t, c, alpha, "cleanup-complete after switch-away",
+		func(mtc *unstructured.Unstructured) bool {
+			return mtc.GetAnnotations()[tenant.AnnotationPayloadProcessingStatus] == tenant.PayloadProcessingStatusCleanupComplete
+		})
+	awaitTenantPraxisProxyReady(t, c, beta)
 }
 
 func TestRejectedAttachedModelsKeepStableStatus(t *testing.T) {

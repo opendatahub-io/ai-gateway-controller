@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,12 +28,17 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+
+	"github.com/opendatahub-io/ai-gateway-controller/pkg/consumerportal"
+	"github.com/opendatahub-io/ai-gateway-controller/pkg/tenant"
 )
 
 const wantFallbackImage = "quay.io/opendatahub/odh-praxis-extproc@sha256:6beb7981e3d126b038e7d5a7fb52ba16fa73aebb97cd495ba274791c053e82f7"
@@ -146,10 +152,11 @@ func TestManagerReadsConfigMapsFromTheAPIServer(t *testing.T) {
 		_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"overlay","namespace":"tenant"}}`)
 	}))
 	t.Cleanup(server.Close)
-	options := managerOptions()
+	options := managerOptions(false)
 	options.Client.Cache.Reader = unusableCache{}
 	mapper := meta.NewDefaultRESTMapper(nil)
 	mapper.Add(corev1.SchemeGroupVersion.WithKind("ConfigMap"), meta.RESTScopeNamespace)
+	mapper.Add(corev1.SchemeGroupVersion.WithKind("Pod"), meta.RESTScopeNamespace)
 	c, err := client.New(&rest.Config{Host: server.URL}, client.Options{Scheme: options.Scheme, Mapper: mapper, Cache: options.Client.Cache})
 	if err != nil {
 		t.Fatal(err)
@@ -163,9 +170,10 @@ func TestManagerReadsConfigMapsFromTheAPIServer(t *testing.T) {
 			t.Errorf("get %T: %v", configMap, err)
 		}
 	}
-	// Other kinds are still read from the cache.
-	if err := c.Get(t.Context(), client.ObjectKey{Namespace: "tenant", Name: "svc"}, &corev1.Service{}); !errors.Is(err, errReadFromCache) {
-		t.Errorf("get Service: %v, want a cached read", err)
+	// Kinds not in DisableFor (e.g. Pod) are still read from the cache.
+	// Service/Secret/SA/Deployment are DisableFor for embedded praxis core.
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: "tenant", Name: "pod"}, &corev1.Pod{}); !errors.Is(err, errReadFromCache) {
+		t.Errorf("get Pod: %v, want a cached read", err)
 	}
 }
 
@@ -199,4 +207,73 @@ func TestBuildMetricsServerOptionsInsecure(t *testing.T) {
 	if opts.FilterProvider != nil {
 		t.Fatal("FilterProvider is set, want nil")
 	}
+}
+
+// TestManagerCacheByObjectScopesDeploymentsToManagedBy verifies that with
+// --enable-praxis-proxy the Deployment informer covers portal and praxis
+// children, while Pods stay scoped to the auth proxy.
+func TestManagerCacheByObjectScopesDeploymentsToManagedBy(t *testing.T) {
+	byObject := managerCacheByObject(true)
+	proxyLabels := labels.Set{"app.kubernetes.io/name": consumerportal.AuthProxyName}
+	otherLabels := labels.Set{"app.kubernetes.io/name": "something-else"}
+	portalDeploy := labels.Set{tenant.LabelManagedBy: tenant.ManagedByAIGatewayController}
+	praxisDeploy := labels.Set{tenant.LabelManagedBy: "gateway-controller"}
+	foreignDeploy := labels.Set{tenant.LabelManagedBy: "someone-else"}
+	unlabeledDeploy := labels.Set{"app.kubernetes.io/name": consumerportal.AuthProxyName}
+
+	seen := map[string]bool{}
+	for object, config := range byObject {
+		kind := fmt.Sprintf("%T", object)
+		seen[kind] = true
+		switch object.(type) {
+		case *appsv1.Deployment:
+			if config.Label == nil ||
+				!config.Label.Matches(portalDeploy) ||
+				!config.Label.Matches(praxisDeploy) ||
+				config.Label.Matches(foreignDeploy) ||
+				config.Label.Matches(unlabeledDeploy) {
+				t.Errorf("Deployment cache selector %v, want managed-by in (ai-gateway-controller, gateway-controller)", config.Label)
+			}
+			if config.Transform == nil {
+				t.Error("Deployment Transform is nil, want TransformStripManagedFields")
+			}
+		case *corev1.Pod:
+			if config.Label == nil || !config.Label.Matches(proxyLabels) || config.Label.Matches(otherLabels) {
+				t.Errorf("Pod cache selector %v does not scope to the auth proxy", config.Label)
+			}
+			if config.Transform == nil {
+				t.Error("Pod Transform is nil, want TransformStripManagedFields")
+			}
+		case *corev1.Secret, *corev1.ServiceAccount:
+			if config.Transform == nil {
+				t.Errorf("%s Transform is nil", kind)
+			}
+		}
+	}
+	for _, kind := range []string{"*v1.Deployment", "*v1.Pod", "*v1.Secret", "*v1.ServiceAccount"} {
+		if !seen[kind] {
+			t.Errorf("missing ByObject entry for %s", kind)
+		}
+	}
+}
+
+func TestManagerCacheByObjectWithoutPraxisProxyKeepsPortalOnly(t *testing.T) {
+	byObject := managerCacheByObject(false)
+	for object := range byObject {
+		if _, ok := object.(*corev1.Secret); ok {
+			t.Fatal("Secret ByObject must be absent when --enable-praxis-proxy is off")
+		}
+	}
+	portalName := labels.Set{"app.kubernetes.io/name": consumerportal.AuthProxyName}
+	praxisManaged := labels.Set{tenant.LabelManagedBy: "gateway-controller"}
+	for object, config := range byObject {
+		if _, ok := object.(*appsv1.Deployment); !ok {
+			continue
+		}
+		if config.Label == nil || !config.Label.Matches(portalName) || config.Label.Matches(praxisManaged) {
+			t.Fatalf("Deployment selector %v, want portal name only when --enable-praxis-proxy is off", config.Label)
+		}
+		return
+	}
+	t.Fatal("missing Deployment ByObject")
 }

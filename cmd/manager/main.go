@@ -28,6 +28,11 @@ import (
 	"strconv"
 	"time"
 
+	praxiscore "github.com/praxis-proxy/gateway-controller/pkg/controller/praxis"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/labels"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -76,6 +81,7 @@ func main() {
 		localSite            string
 		knownClusters        []string
 		skipNetworkPolicy    bool
+		enablePraxisProxy     bool
 		authProxyImage       string
 		portalManifestPath   string
 		portalOpenShiftPath  string
@@ -114,6 +120,9 @@ func main() {
 	})
 	flag.BoolVar(&skipNetworkPolicy, "skip-network-policy", false,
 		"Omit controller-managed payload-processing NetworkPolicies when the installation supplies equivalent networking. Default false.")
+	flag.BoolVar(&enablePraxisProxy, "enable-praxis-proxy", false,
+		"Opt in to embedded praxis.io Proxy/Policy controllers and per-tenant Proxy ensure/delete in the Gateway namespace. "+
+			"Default false: existing installs are unchanged until this is turned on.")
 	flag.StringVar(&authProxyImage, "kube-auth-proxy-image", resolveKubeAuthProxyImage(),
 		"Container image for the consumer portal OIDC auth proxy (kube-auth-proxy).")
 	flag.StringVar(&portalManifestPath, "consumer-portal-manifest-path", "/config/manifests/consumer-portal/base",
@@ -163,13 +172,19 @@ func main() {
 		setupLog.Error(err, "unable to register AI gateway API scheme")
 		os.Exit(1)
 	}
+	if enablePraxisProxy {
+		if err := praxiscore.AddToScheme(clientgoscheme.Scheme); err != nil {
+			setupLog.Error(err, "unable to register praxis core API scheme")
+			os.Exit(1)
+		}
+	}
 
 	if image == "" {
 		setupLog.Error(errors.New("missing required flag"), "--image must be non-empty")
 		os.Exit(1)
 	}
 
-	options := managerOptions()
+	options := managerOptions(enablePraxisProxy)
 	options.Metrics = buildMetricsServerOptions(metricsAddr, metricsSecure)
 	options.HealthProbeBindAddress = probeAddr
 	options.LeaderElection = enableLeaderElection
@@ -194,6 +209,7 @@ func main() {
 		ManifestPath:         manifestPath,
 		Image:                image,
 		SkipNetworkPolicy:    skipNetworkPolicy,
+		EnablePraxisProxy:     enablePraxisProxy,
 		MaaSAPIRouteNameBase: maasAPIRouteName,
 		ResyncInterval:       resyncInterval,
 		DeletionTimeout:      deletionTimeout,
@@ -249,21 +265,100 @@ func main() {
 		os.Exit(1)
 	}
 
-	setupLog.Info("starting ai-gateway-controller", "manifestPath", manifestPath, "image", image)
+	// Praxis core (Proxy + Policy → ConfigMap/Deployment/Service). Contract:
+	// docs/praxis-core-embed.md. Opt-in via --enable-praxis-proxy.
+	if enablePraxisProxy {
+		if err := praxiscore.AddToManager(mgr, praxiscore.Options{}); err != nil {
+			setupLog.Error(err, "unable to add praxis core controllers")
+			os.Exit(1)
+		}
+	}
+
+	setupLog.Info("starting ai-gateway-controller",
+		"manifestPath", manifestPath, "image", image, "enablePraxisProxy", enablePraxisProxy)
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
 }
 
-// managerOptions returns the manager options that no flag changes.
-func managerOptions() ctrl.Options {
+// managerOptions returns the manager options shaped by --enable-praxis-proxy.
+// ConfigMap is always DisableFor (tenant.ClientCacheOptions); praxis live-read
+// kinds are appended only when the flag is on.
+func managerOptions(enablePraxisProxy bool) ctrl.Options {
 	return ctrl.Options{
 		Scheme:           clientgoscheme.Scheme,
-		Client:           client.Options{Cache: tenant.ClientCacheOptions()},
-		Cache:            cache.Options{ByObject: consumerportal.CacheByObject()},
+		Client:           client.Options{Cache: clientCacheOptions(enablePraxisProxy)},
+		Cache:            cache.Options{ByObject: managerCacheByObject(enablePraxisProxy)},
 		LeaderElectionID: "ai-gateway-controller-leader.opendatahub.io",
 	}
+}
+
+// clientCacheOptions starts from tenant.ClientCacheOptions (ConfigMap) and,
+// when praxis core is enabled, adds Secret/SA/Deployment/Service so Ready and
+// ownership Gets do not trust a possibly scoped informer.
+func clientCacheOptions(enablePraxisProxy bool) *client.CacheOptions {
+	opts := tenant.ClientCacheOptions()
+	if !enablePraxisProxy {
+		return opts
+	}
+	opts.DisableFor = append(append([]client.Object{}, opts.DisableFor...),
+		&corev1.Secret{},
+		&corev1.ServiceAccount{},
+		&appsv1.Deployment{},
+		&corev1.Service{},
+	)
+	return opts
+}
+
+// managerCacheByObject returns consumer-portal cache scopes, and when
+// enablePraxisProxy is set merges praxis-needed Secret/SA transforms plus a
+// Deployment selector that also admits gateway-controller-managed Proxy
+// children. With the flag off, Deployments stay portal-only (auth-proxy name).
+func managerCacheByObject(enablePraxisProxy bool) map[client.Object]cache.ByObject {
+	if !enablePraxisProxy {
+		return consumerportal.CacheByObject()
+	}
+	byObject := make(map[client.Object]cache.ByObject, 4)
+	for obj, cfg := range consumerportal.CacheByObject() {
+		if _, isDeploy := obj.(*appsv1.Deployment); isDeploy {
+			byObject[obj] = cache.ByObject{
+				Label:     deploymentCacheSelector(),
+				Transform: cache.TransformStripManagedFields(),
+			}
+			continue
+		}
+		byObject[obj] = cfg
+	}
+	byObject[&corev1.Secret{}] = cache.ByObject{Transform: stripSecretMetadata}
+	byObject[&corev1.ServiceAccount{}] = cache.ByObject{Transform: cache.TransformStripManagedFields()}
+	return byObject
+}
+
+// deploymentCacheSelector limits the Deployment informer to portal auth-proxy
+// Deployments (managed-by=ai-gateway-controller) and praxis Proxy children
+// (managed-by=gateway-controller) when praxis core is enabled.
+func deploymentCacheSelector() labels.Selector {
+	// LabelManagedBy / ManagedByAIGatewayController are package constants;
+	// Parse only fails if those strings were empty.
+	sel, err := labels.Parse(tenant.LabelManagedBy + " in (" +
+		tenant.ManagedByAIGatewayController + ",gateway-controller)")
+	if err != nil {
+		panic(fmt.Sprintf("deployment cache selector: %v", err))
+	}
+	return sel
+}
+
+// stripSecretMetadata drops annotations and managedFields from cached Secret
+// metadata. kubectl apply stores base64 data in
+// kubectl.kubernetes.io/last-applied-configuration; keeping annotations on a
+// metadata-only informer would cache private keys. Mirrors gateway-controller
+// pkg/controller/praxis.CacheOptions.
+func stripSecretMetadata(obj any) (any, error) {
+	if accessor, err := apimeta.Accessor(obj); err == nil && accessor.GetAnnotations() != nil {
+		accessor.SetAnnotations(nil)
+	}
+	return cache.TransformStripManagedFields()(obj)
 }
 
 // buildMetricsServerOptions configures the controller-runtime metrics endpoint.

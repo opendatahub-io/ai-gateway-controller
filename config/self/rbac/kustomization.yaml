@@ -5,3 +5,4 @@ resources:
   - service_account.yaml
   - clusterrole.yaml
   - clusterrole_binding.yaml
+  - praxis-core
