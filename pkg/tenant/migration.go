@@ -46,6 +46,13 @@ func LegacyServes(mtc *unstructured.Unstructured) bool {
 	return !UsesPraxis(mtc) || PayloadProcessingStatus(mtc) == ""
 }
 
+// praxisMayBeApplied reports whether praxis resources can exist for the tenant.
+// They are applied only after the steady claim or, for a standby next to the
+// legacy IPP, after AnnotationPraxisStandby is set.
+func praxisMayBeApplied(mtc *unstructured.Unstructured) bool {
+	return PayloadProcessingStatus(mtc) == PayloadProcessingStatusSteady || PraxisStandby(mtc) != ""
+}
+
 // EnsurePraxisMayDeploy decides whether praxis may render/apply for mtc.
 //
 //	steady           → ready (resume / steady-state)

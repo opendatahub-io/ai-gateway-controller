@@ -364,7 +364,9 @@ every finalizer on it, including this one — is fully gone, so `AITenant`
 deletion ordering falls out of that existing mechanism for free, with no
 separate coordination needed. `DeletionTimeout` bounds how long cleanup
 retries before force-removing the finalizer without confirming cleanup
-succeeded, same as before.
+succeeded, same as before. The one exception is a `MaasTenantConfig` that is
+missing an owner annotation, was never claimed by praxis and has no standby:
+nothing was applied for it, so its finalizer is removed at once.
 
 ### Payload-processing backend swap handshake
 

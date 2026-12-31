@@ -1633,13 +1633,14 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, log logr.Logger, mtc *
 		return ctrl.Result{}, nil
 	}
 
-	if _, _, ok := OwningAITenantRef(mtc); !ok {
-		// The finalizer was added by an older controller version before the
-		// owning-AITenant guard existed, or the annotations were removed. No
-		// owner means no praxis-extproc resources were applied for this
-		// tenant, so there is nothing to clean up; remove the finalizer
-		// instead of blocking deletion until DeletionTimeout.
-		log.Info("MaasTenantConfig has no owning AITenant; removing the praxis cleanup finalizer without cleanup")
+	ownerName, ownerNamespace, ok := OwningAITenantRef(mtc)
+	if !ok && !praxisMayBeApplied(mtc) {
+		// Nothing was applied for this tenant: an older controller version
+		// added the finalizer without an owner, or the owner annotations were
+		// removed before the first apply. Don't block deletion until
+		// DeletionTimeout. A tenant that lost them after praxis was applied is
+		// retried below, so that restoring them still leads to a cleanup.
+		log.Info("MaasTenantConfig has no owning AITenant and praxis was never applied; removing the praxis cleanup finalizer without cleanup")
 		return ctrl.Result{}, r.removeFinalizer(ctx, mtc)
 	}
 
@@ -1654,7 +1655,10 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, log logr.Logger, mtc *
 		return ctrl.Result{}, err
 	}
 	if aitenant == nil {
-		log.Info("MaasTenantConfig deleting but owning AITenant is not resolvable yet; will retry cleanup")
+		// maas-controller doesn't restore the owner annotations of a terminating
+		// MaasTenantConfig, so an empty value here needs a manual fix.
+		log.Info("MaasTenantConfig deleting but owning AITenant is not resolvable; will retry cleanup",
+			AnnotationAITenantName, ownerName, AnnotationAITenantNamespace, ownerNamespace)
 		return ctrl.Result{RequeueAfter: constants.NotReadyRequeueInterval}, nil
 	}
 

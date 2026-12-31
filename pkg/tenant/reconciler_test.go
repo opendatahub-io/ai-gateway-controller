@@ -22,6 +22,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1898,32 +1899,130 @@ func TestReconcileDeleteWithoutFinalizerIsNoop(t *testing.T) {
 }
 
 // TestReconcileDeleteRemovesFinalizerWithoutOwningAITenant covers a
-// MaasTenantConfig that an older controller version finalized before the
-// owning-AITenant guard existed. With no owner annotations there is nothing
-// to clean up, so deletion must not wait for DeletionTimeout.
+// MaasTenantConfig without owner annotations that praxis never claimed: one an
+// older controller version finalized before the owning-AITenant guard existed,
+// or one that lost its owner before the claim. There is nothing to clean up, so
+// deletion must not wait for DeletionTimeout.
 func TestReconcileDeleteRemovesFinalizerWithoutOwningAITenant(t *testing.T) {
-	scheme := mtcSchemeForTests()
-	mtc := withMTCFinalizer(newMTC("ai-tenant-standalone", "", PayloadProcessingBackendPraxis, "", ""))
-	now := metav1.Now()
-	mtc.SetDeletionTimestamp(&now)
-	rec := &recorder{}
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mtc).WithInterceptorFuncs(rec.funcs()).Build()
+	const (
+		namespace     = "ai-tenant-standalone"
+		maasFinalizer = "maas.opendatahub.io/tenant-cleanup"
+	)
+	// maas-controller seeds cleanup-complete on the configs it creates.
+	for _, status := range []string{"", PayloadProcessingStatusCleanupComplete} {
+		t.Run("status "+strconv.Quote(status), func(t *testing.T) {
+			mtc := withMTCFinalizer(newMTC(namespace, "", PayloadProcessingBackendPraxis, "", ""))
+			controllerutil.AddFinalizer(mtc, maasFinalizer)
+			setPayloadProcessingStatus(mtc, status)
+			now := metav1.Now()
+			mtc.SetDeletionTimestamp(&now)
+			rec := &recorder{}
+			// Without a tenant name, cleanup would look for the default tenant's resources.
+			objs := append([]client.Object{mtc}, seedPraxisOwnedForCleanup("", namespace)...)
+			fakeClient := fake.NewClientBuilder().WithScheme(mtcSchemeForTests()).WithObjects(objs...).WithInterceptorFuncs(rec.funcs()).Build()
 
-	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Minute, DeletionTimeout: 10 * time.Minute}
-	res, err := r.Reconcile(context.Background(), mtcRequest("ai-tenant-standalone"))
-	if err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-	if res.RequeueAfter != 0 {
-		t.Fatalf("RequeueAfter = %v, want 0 (remove the finalizer without waiting for DeletionTimeout)", res.RequeueAfter)
-	}
+			r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Minute, DeletionTimeout: 10 * time.Minute}
+			res, err := r.Reconcile(t.Context(), mtcRequest(namespace))
+			if err != nil {
+				t.Fatalf("Reconcile: %v", err)
+			}
+			if res.RequeueAfter != 0 {
+				t.Fatalf("RequeueAfter = %v, want 0 (remove the finalizer without waiting for DeletionTimeout)", res.RequeueAfter)
+			}
 
-	_, mtcPatches, deleted := rec.snapshot()
-	if len(deleted) != 0 {
-		t.Fatalf("expected no deletes without an owning AITenant, got %v", deleted)
+			if _, _, deleted := rec.snapshot(); len(deleted) != 0 {
+				t.Fatalf("expected no deletes without an owning AITenant, got %v", deleted)
+			}
+			got := NewMaasTenantConfig()
+			if err := fakeClient.Get(t.Context(), mtcRequest(namespace).NamespacedName, got); err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if finalizers := got.GetFinalizers(); !slices.Equal(finalizers, []string{maasFinalizer}) {
+				t.Fatalf("finalizers = %v, want only %s (ours removed, maas-controller's kept)", finalizers, maasFinalizer)
+			}
+		})
 	}
-	if mtcPatches != 1 {
-		t.Fatalf("mtcPatches = %d, want 1 (removing the cleanup finalizer)", mtcPatches)
+}
+
+// TestReconcileDeleteKeepsFinalizerWhenOwnerAnnotationsAreLost covers a tenant
+// that lost an owner annotation after praxis resources were applied. The
+// finalizer must stay until the owner is known again or DeletionTimeout
+// passes; removing it at once leaves those resources behind.
+func TestReconcileDeleteKeepsFinalizerWhenOwnerAnnotationsAreLost(t *testing.T) {
+	const (
+		namespace         = "tenant-ns"
+		aitenantName      = "redteam"
+		aitenantNamespace = "ai-tenants"
+	)
+	tests := []struct {
+		name              string
+		aitenantName      string
+		aitenantNamespace string
+		status            string
+		standby           string
+		appliedID         string
+	}{
+		{name: "name lost", aitenantNamespace: aitenantNamespace, status: PayloadProcessingStatusSteady, appliedID: aitenantName},
+		{name: "namespace lost", aitenantName: aitenantName, status: PayloadProcessingStatusSteady, appliedID: aitenantName},
+		{name: "both lost", status: PayloadProcessingStatusSteady, appliedID: aitenantName},
+		{name: "both lost with a standby next to the legacy IPP", standby: PraxisStandbyStaging, appliedID: StandbyID(aitenantName)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// given
+			mtc := withMTCFinalizer(newMTC(namespace, aitenantName, PayloadProcessingBackendPraxis, tt.aitenantName, tt.aitenantNamespace))
+			setPayloadProcessingStatus(mtc, tt.status)
+			setPraxisStandby(mtc, tt.standby, time.Time{})
+			now := metav1.Now()
+			mtc.SetDeletionTimestamp(&now)
+			aitenant := newAITenantOwner(aitenantName, aitenantNamespace, AITenantPhaseActive, "my-gateway", namespace, namespace)
+			rec := &recorder{}
+			objs := append([]client.Object{mtc, aitenant}, seedPraxisOwnedForCleanup(tt.appliedID, namespace)...)
+			fakeClient := fake.NewClientBuilder().WithScheme(mtcSchemeForTests()).WithObjects(objs...).WithInterceptorFuncs(rec.funcs()).Build()
+			r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Minute, DeletionTimeout: 10 * time.Minute}
+
+			// when
+			res, err := r.Reconcile(t.Context(), mtcRequest(namespace))
+
+			// then
+			if err != nil {
+				t.Fatalf("Reconcile: %v", err)
+			}
+			if res.RequeueAfter != constants.NotReadyRequeueInterval {
+				t.Fatalf("RequeueAfter = %v, want %v (retry until the owner is known)", res.RequeueAfter, constants.NotReadyRequeueInterval)
+			}
+			if _, _, deleted := rec.snapshot(); len(deleted) != 0 {
+				t.Fatalf("expected no deletes while the owner is unknown, got %v", deleted)
+			}
+			held := NewMaasTenantConfig()
+			if err := fakeClient.Get(t.Context(), mtcRequest(namespace).NamespacedName, held); err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if !controllerutil.ContainsFinalizer(held, PraxisCleanupFinalizer) {
+				t.Fatal("expected PraxisCleanupFinalizer to remain while the owner is unknown")
+			}
+
+			// when the owner annotations are restored
+			annotations := held.GetAnnotations()
+			annotations[AnnotationAITenantName] = aitenantName
+			annotations[AnnotationAITenantNamespace] = aitenantNamespace
+			held.SetAnnotations(annotations)
+			if err := fakeClient.Update(t.Context(), held); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if _, err := r.Reconcile(t.Context(), mtcRequest(namespace)); err != nil {
+				t.Fatalf("Reconcile after restore: %v", err)
+			}
+
+			// then
+			_, _, deleted := rec.snapshot()
+			for _, want := range expectedCleanupNames(tt.appliedID) {
+				assertContains(t, deleted, want)
+			}
+			if err := fakeClient.Get(t.Context(), mtcRequest(namespace).NamespacedName, NewMaasTenantConfig()); !apierrors.IsNotFound(err) {
+				t.Fatalf("Get after cleanup = %v, want NotFound (finalizer removed)", err)
+			}
+		})
 	}
 }
 
@@ -2003,6 +2102,24 @@ func TestReconcileDeleteForceRemovesFinalizerAfterDeletionTimeout(t *testing.T) 
 	}
 	if mtcPatches != 1 {
 		t.Fatalf("mtcPatches = %d, want 1 (force-removing the cleanup finalizer)", mtcPatches)
+	}
+}
+
+// TestReconcileDeleteForceRemovesFinalizerWhenOwnerStaysLost bounds the wait
+// for lost owner annotations: nobody may ever restore them.
+func TestReconcileDeleteForceRemovesFinalizerWhenOwnerStaysLost(t *testing.T) {
+	mtc := withMarker(withMTCFinalizer(newMTC("tenant-ns", "redteam", PayloadProcessingBackendPraxis, "", "")), PayloadProcessingStatusSteady)
+	past := metav1.NewTime(time.Now().Add(-time.Hour))
+	mtc.SetDeletionTimestamp(&past)
+	fakeClient := fake.NewClientBuilder().WithScheme(mtcSchemeForTests()).WithObjects(mtc).Build()
+
+	r := &Reconciler{Client: fakeClient, APIReader: fakeClient, ManifestPath: manifestPath, Image: "img", ResyncInterval: time.Minute, DeletionTimeout: 10 * time.Minute}
+	if _, err := r.Reconcile(t.Context(), mtcRequest("tenant-ns")); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	if err := fakeClient.Get(t.Context(), mtcRequest("tenant-ns").NamespacedName, NewMaasTenantConfig()); !apierrors.IsNotFound(err) {
+		t.Fatalf("Get after DeletionTimeout = %v, want NotFound (finalizer force-removed)", err)
 	}
 }
 
