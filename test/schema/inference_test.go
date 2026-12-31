@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1alpha1
+package schema_test
 
 import (
 	"encoding/json"
@@ -32,7 +32,7 @@ func inferenceCRDs(t *testing.T) []*apiextensionsv1.CustomResourceDefinition {
 	t.Helper()
 	var crds []*apiextensionsv1.CustomResourceDefinition
 	for _, plural := range []string{"externalmodels", "externalproviders"} {
-		data, err := os.ReadFile(filepath.Join("..", "..", "..", "config", "crd", "bases", "inference.opendatahub.io_"+plural+".yaml"))
+		data, err := os.ReadFile(filepath.Join("..", "..", "config", "crd", "bases", "inference.opendatahub.io_"+plural+".yaml"))
 		require.NoError(t, err)
 		crd := &apiextensionsv1.CustomResourceDefinition{}
 		require.NoError(t, yaml.UnmarshalStrict(data, crd))

@@ -40,8 +40,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/yaml"
 
+	guardrailapi "github.com/opendatahub-io/ai-gateway-controller/api/aigateway/guardrail"
 	aigatewayv1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/aigateway/v1alpha1"
-	"github.com/opendatahub-io/ai-gateway-controller/pkg/guardrail"
 )
 
 var updateNemoContract = flag.Bool("update", false, "rewrite test/testdata/nemo-callout-contract")
@@ -250,7 +250,7 @@ func TestClosedCheckRejectsItsSelection(t *testing.T) {
 	if !strings.Contains(compiled, "filter: static_response") || !strings.Contains(compiled, "status: 403") {
 		t.Fatalf("compiled config = %s, want the selected check rejected", compiled)
 	}
-	header := guardrail.CheckHeaderName("tenant-a", "broken", "pii")
+	header := guardrailapi.CheckHeaderName("tenant-a", "broken", "pii")
 	if !strings.Contains(compiled, header+": \"true\"") {
 		t.Fatalf("compiled config = %s, want the check's selection header", compiled)
 	}
@@ -442,7 +442,7 @@ func TestNemoCalloutChangedIgnoresConditionChurn(t *testing.T) {
 	before := acceptedPolicy("safety", 3, 3, "http://tenant-a-nemo.odh-ai-gateway-infra.svc")
 	after := before.DeepCopy()
 	after.Status.Conditions[0].LastTransitionTime = metav1.Now()
-	after.Status.Conditions = append(after.Status.Conditions, metav1.Condition{Type: guardrail.ConditionProviderReady, Status: metav1.ConditionTrue})
+	after.Status.Conditions = append(after.Status.Conditions, metav1.Condition{Type: guardrailapi.ConditionProviderReady, Status: metav1.ConditionTrue})
 	after.Finalizers = []string{"x"}
 	if nemoCalloutChanged().Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after}) {
 		t.Fatal("a condition timestamp or finalizer change requeued the tenant")
@@ -476,7 +476,7 @@ func TestNemoCalloutContract(t *testing.T) {
 		timeout:          5 * time.Second,
 		checks: []nemoCheck{{
 			configID: "pii-v1",
-			header:   guardrail.CheckHeaderName("tenant-a", "safety", "pii"),
+			header:   guardrailapi.CheckHeaderName("tenant-a", "safety", "pii"),
 			request:  true,
 			response: true,
 		}},
@@ -489,7 +489,7 @@ func TestNemoCalloutContract(t *testing.T) {
 		timeout:          5 * time.Second,
 		checks: []nemoCheck{{
 			configID: "jailbreak-v1",
-			header:   guardrail.CheckHeaderName("tenant-a", "secure", "jailbreak"),
+			header:   guardrailapi.CheckHeaderName("tenant-a", "secure", "jailbreak"),
 			request:  true,
 			response: true,
 		}},
@@ -561,7 +561,7 @@ func TestAcceptedNemoCalloutsUseCheckSelectionHeader(t *testing.T) {
 	if len(callouts) != 1 || len(callouts[0].checks) != 1 {
 		t.Fatalf("callouts = %#v, want one check", callouts)
 	}
-	if got, want := callouts[0].checks[0].header, guardrail.CheckHeaderName("tenant-a", "safety", "pii"); got != want {
+	if got, want := callouts[0].checks[0].header, guardrailapi.CheckHeaderName("tenant-a", "safety", "pii"); got != want {
 		t.Fatalf("header = %q, want %q", got, want)
 	}
 	if has, err := hasNemoCallouts(context.Background(), attachedReader(policy), "tenant-a"); err != nil || !has {
@@ -1320,7 +1320,7 @@ func acceptedPolicy(name string, generation, observed int64, endpoint string) *a
 			BindingRevision:  "rev",
 			ProviderEndpoint: endpoint,
 			Conditions: []metav1.Condition{{
-				Type:               guardrail.ConditionAccepted,
+				Type:               guardrailapi.ConditionAccepted,
 				Status:             metav1.ConditionTrue,
 				ObservedGeneration: observed,
 			}},

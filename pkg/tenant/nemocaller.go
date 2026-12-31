@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/yaml"
 
+	guardrailapi "github.com/opendatahub-io/ai-gateway-controller/api/aigateway/guardrail"
 	aigatewayv1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/aigateway/v1alpha1"
 	"github.com/opendatahub-io/ai-gateway-controller/pkg/guardrail"
 )
@@ -288,7 +289,7 @@ func nemoCalloutFrom(policy *aigatewayv1alpha1.AIGuardrail) (nemoCallout, error)
 		compiled := nemoCheck{
 			name:     check.Name,
 			configID: check.ConfigID,
-			header:   guardrail.CheckHeaderName(policy.Namespace, policy.Name, check.Name),
+			header:   guardrailapi.CheckHeaderName(policy.Namespace, policy.Name, check.Name),
 		}
 		for _, phase := range check.Phases {
 			switch phase {
@@ -319,7 +320,7 @@ func closedCallout(policy *aigatewayv1alpha1.AIGuardrail) (nemoCallout, bool) {
 		if check.Name == "" {
 			continue
 		}
-		callout.checks = append(callout.checks, closedCheck(check.Name, guardrail.CheckHeaderName(policy.Namespace, policy.Name, check.Name)))
+		callout.checks = append(callout.checks, closedCheck(check.Name, guardrailapi.CheckHeaderName(policy.Namespace, policy.Name, check.Name)))
 	}
 	if len(callout.checks) == 0 {
 		return nemoCallout{}, false

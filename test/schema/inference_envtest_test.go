@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package v1alpha1
+package schema_test
 
 import (
 	"fmt"
@@ -33,14 +33,16 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	inferencev1alpha1 "github.com/opendatahub-io/ai-gateway-controller/api/inference/v1alpha1"
 )
 
-func schemaModel(name string) *ExternalModel {
-	return &ExternalModel{
+func schemaModel(name string) *inferencev1alpha1.ExternalModel {
+	return &inferencev1alpha1.ExternalModel{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "models"},
-		Spec: ExternalModelSpec{
-			ExternalProviderRefs: []ExternalProviderRef{{
-				Ref: ExternalProviderReference{Name: "provider"}, TargetModel: "gpt-4o",
+		Spec: inferencev1alpha1.ExternalModelSpec{
+			ExternalProviderRefs: []inferencev1alpha1.ExternalProviderRef{{
+				Ref: inferencev1alpha1.ExternalProviderReference{Name: "provider"}, TargetModel: "gpt-4o",
 				APIFormat: "openai-chat", Path: "/v1/chat/completions",
 			}},
 		},
@@ -52,7 +54,7 @@ func rawSchemaModel(t *testing.T, name string) *unstructured.Unstructured {
 	doc, err := runtime.DefaultUnstructuredConverter.ToUnstructured(schemaModel(name))
 	require.NoError(t, err)
 	obj := &unstructured.Unstructured{Object: doc}
-	obj.SetAPIVersion(GroupVersion.String())
+	obj.SetAPIVersion(inferencev1alpha1.GroupVersion.String())
 	obj.SetKind("ExternalModel")
 	return obj
 }
@@ -76,7 +78,7 @@ func TestInferenceAPISchema(t *testing.T) {
 	env := &envtest.Environment{
 		CRDInstallOptions:           envtest.CRDInstallOptions{CRDs: legacyCRDs},
 		UseExistingCluster:          &useExistingCluster,
-		BinaryAssetsDirectory:       filepath.Join("..", "..", "..", "bin", "envtest"),
+		BinaryAssetsDirectory:       filepath.Join("..", "..", "bin", "envtest"),
 		DownloadBinaryAssets:        os.Getenv("KUBEBUILDER_ASSETS") == "",
 		DownloadBinaryAssetsVersion: "1.35.0",
 	}
@@ -85,23 +87,23 @@ func TestInferenceAPISchema(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, env.Stop()) })
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
-	require.NoError(t, AddToScheme(scheme))
+	require.NoError(t, inferencev1alpha1.AddToScheme(scheme))
 	kube, err := client.New(cfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
 	ctx := t.Context()
 	require.NoError(t, kube.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "models"}}))
 
 	// Create real old-shaped resources before replacing the installed schema.
-	provider := &ExternalProvider{
+	provider := &inferencev1alpha1.ExternalProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: "models"},
-		Spec: ExternalProviderSpec{
+		Spec: inferencev1alpha1.ExternalProviderSpec{
 			Provider: "openai", Endpoint: "api.example.com",
-			Auth:   AuthConfig{Type: "simple", SecretRef: NameReference{Name: "a..b"}},
+			Auth:   inferencev1alpha1.AuthConfig{Type: "simple", SecretRef: inferencev1alpha1.NameReference{Name: "a..b"}},
 			Config: map[string]string{"project": "legacy"},
 		},
 	}
 	model := schemaModel("legacy")
-	model.Spec.ExternalProviderRefs[0].Auth = &AuthConfig{Type: "simple", SecretRef: NameReference{Name: "a.-b"}}
+	model.Spec.ExternalProviderRefs[0].Auth = &inferencev1alpha1.AuthConfig{Type: "simple", SecretRef: inferencev1alpha1.NameReference{Name: "a.-b"}}
 	model.Spec.ExternalProviderRefs[0].Weight = new(int)
 	model.Spec.ExternalProviderRefs[0].Config = map[string]string{"project": "override"}
 	require.NoError(t, kube.Create(ctx, provider))
@@ -110,8 +112,8 @@ func TestInferenceAPISchema(t *testing.T) {
 		Type: "Ready", Status: metav1.ConditionTrue, Reason: "Reconciled",
 		ObservedGeneration: model.Generation, LastTransitionTime: metav1.NewTime(time.Now().UTC().Truncate(time.Second)),
 	}
-	provider.Status = ExternalProviderStatus{Phase: "Ready", Conditions: []metav1.Condition{condition}}
-	model.Status = ExternalModelStatus{Phase: "Ready", HTTPRouteName: "legacy-route", Conditions: []metav1.Condition{condition}}
+	provider.Status = inferencev1alpha1.ExternalProviderStatus{Phase: "Ready", Conditions: []metav1.Condition{condition}}
+	model.Status = inferencev1alpha1.ExternalModelStatus{Phase: "Ready", HTTPRouteName: "legacy-route", Conditions: []metav1.Condition{condition}}
 	require.NoError(t, kube.Status().Update(ctx, provider))
 	require.NoError(t, kube.Status().Update(ctx, model))
 	beforeProvider, beforeModel := provider.DeepCopy(), model.DeepCopy()
@@ -151,7 +153,7 @@ func TestInferenceAPISchema(t *testing.T) {
 			newProvider.Spec.Auth.Type = authType
 			require.NoError(t, kube.Create(ctx, newProvider))
 			newModel := schemaModel("model-" + authType)
-			newModel.Spec.ExternalProviderRefs[0].Auth = &AuthConfig{Type: authType, SecretRef: NameReference{Name: "a-.b"}}
+			newModel.Spec.ExternalProviderRefs[0].Auth = &inferencev1alpha1.AuthConfig{Type: authType, SecretRef: inferencev1alpha1.NameReference{Name: "a-.b"}}
 			require.NoError(t, kube.Create(ctx, newModel))
 		}
 	})
@@ -244,16 +246,16 @@ func TestInferenceAPISchema(t *testing.T) {
 
 	t.Run("gateway status round trips", func(t *testing.T) {
 		obj := schemaModel("gateway-status")
-		obj.Spec.GatewayRefs = []NamespacedObjectReference{{Name: "shared", Namespace: "tenant-a"}, {Name: "shared", Namespace: "tenant-b"}}
+		obj.Spec.GatewayRefs = []inferencev1alpha1.NamespacedObjectReference{{Name: "shared", Namespace: "tenant-a"}, {Name: "shared", Namespace: "tenant-b"}}
 		require.NoError(t, kube.Create(ctx, obj))
 		condition.ObservedGeneration = obj.Generation
 		failed := condition
 		failed.Status, failed.Reason = metav1.ConditionFalse, "AttachmentFailed"
-		obj.Status = ExternalModelStatus{
+		obj.Status = inferencev1alpha1.ExternalModelStatus{
 			Phase: "Failed", ObservedGeneration: obj.Generation, OverlayDigest: "sha256:test", OverlayGeneration: 8,
 			Conditions: []metav1.Condition{failed},
-			Gateways: []ExternalModelGatewayStatus{
-				{NamespacedObjectReference: obj.Spec.GatewayRefs[0], HTTPRouteRef: &NamespacedObjectReference{Name: "route", Namespace: "routes"}, Conditions: []metav1.Condition{condition}},
+			Gateways: []inferencev1alpha1.ExternalModelGatewayStatus{
+				{NamespacedObjectReference: obj.Spec.GatewayRefs[0], HTTPRouteRef: &inferencev1alpha1.NamespacedObjectReference{Name: "route", Namespace: "routes"}, Conditions: []metav1.Condition{condition}},
 				{NamespacedObjectReference: obj.Spec.GatewayRefs[1], Conditions: []metav1.Condition{failed}},
 			},
 		}
@@ -270,16 +272,22 @@ func TestInferenceAPISchema(t *testing.T) {
 		valid := obj.DeepCopy()
 		for _, tc := range []struct {
 			name   string
-			mutate func(*ExternalModelStatus)
+			mutate func(*inferencev1alpha1.ExternalModelStatus)
 		}{
-			{"duplicate gateway", func(status *ExternalModelStatus) { status.Gateways = append(status.Gateways, status.Gateways[0]) }},
-			{"duplicate condition", func(status *ExternalModelStatus) {
+			{"duplicate gateway", func(status *inferencev1alpha1.ExternalModelStatus) {
+				status.Gateways = append(status.Gateways, status.Gateways[0])
+			}},
+			{"duplicate condition", func(status *inferencev1alpha1.ExternalModelStatus) {
 				status.Gateways[0].Conditions = append(status.Gateways[0].Conditions, condition)
 			}},
-			{"missing route namespace", func(status *ExternalModelStatus) { status.Gateways[0].HTTPRouteRef.Namespace = "" }},
-			{"missing gateway name", func(status *ExternalModelStatus) { status.Gateways[0].Name = "" }},
-			{"negative generation", func(status *ExternalModelStatus) { status.Gateways[0].Conditions[0].ObservedGeneration = -1 }},
-			{"invalid condition", func(status *ExternalModelStatus) { status.Gateways[0].Conditions[0].Status = "Invalid" }},
+			{"missing route namespace", func(status *inferencev1alpha1.ExternalModelStatus) { status.Gateways[0].HTTPRouteRef.Namespace = "" }},
+			{"missing gateway name", func(status *inferencev1alpha1.ExternalModelStatus) { status.Gateways[0].Name = "" }},
+			{"negative generation", func(status *inferencev1alpha1.ExternalModelStatus) {
+				status.Gateways[0].Conditions[0].ObservedGeneration = -1
+			}},
+			{"invalid condition", func(status *inferencev1alpha1.ExternalModelStatus) {
+				status.Gateways[0].Conditions[0].Status = "Invalid"
+			}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				invalid := valid.DeepCopy()
